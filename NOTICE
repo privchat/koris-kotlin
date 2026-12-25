@@ -1,0 +1,3 @@
+Koris Kotlin
+Adapted from netonframework/neton at 0b5ddff08d733d2803f5a479c7bb069b3bb3c44c, Apache License 2.0.
+Changes include a standalone Kotlin/Native API, build and native interop tests.
