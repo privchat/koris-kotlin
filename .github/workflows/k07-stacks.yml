@@ -1,0 +1,47 @@
+name: K-07B Linux Release allocation stacks
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/k07-stacks.yml', 'tools/k07-alloc.c', 'tools/k07_alloc.rs', 'tools/k07_stacks.py']
+permissions:
+  contents: read
+jobs:
+  stacks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 115
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7.0.1
+        with:
+          repository: privchat/Koris
+          ref: 8a45662eef30d1d196040d0bcc28a111fa68b48b
+          path: build/koris
+          persist-credentials: false
+      - uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build isolated stack probe
+        run: |
+          sudo apt-get update && sudo apt-get install -y protobuf-compiler
+          cc -O2 -Wall -Werror -fPIC -c tools/k07-heap.c -o build/heap.o
+          cc -O2 -Wall -Werror -fPIC -c tools/k07-alloc.c -o build/alloc.o
+          cp tools/k07_alloc.rs build/koris/crates/server/src/
+          echo 'mod k07_alloc;' >> build/koris/crates/server/src/main.rs
+          cargo rustc --manifest-path build/koris/Cargo.toml --locked --release -p koris --bin koris -- -C force-unwind-tables=yes -C link-arg="$PWD/build/alloc.o" -C link-arg="$PWD/build/heap.o"
+          readelf -h build/koris/target/release/koris | grep DYN
+      - run: ./gradlew --no-daemon linkDebugTestLinuxX64
+      - name: Compare snapshot cadence, compaction retention and cache size
+        env:
+          K07_STACKS: '1'
+          KORIS_ROUNDS: '25'
+        run: python3 -Bu tools/k07.py build/koris/target/release/koris build/bin/linuxX64/debugTest/test.kexe
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: k07b-release-stacks
+          path: build/k07/*.jsonl
+          retention-days: 30
