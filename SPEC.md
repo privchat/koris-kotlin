@@ -24,4 +24,4 @@
 
 ## K-07 Linux Release
 
-固定 Koris 0ad083f1116a8693bbf52a4706cfb0b5c4d356ec。Kotlin/Native SDK 保持独立，以 msgtrans v1 请求、响应、Watch 和探测互操作。历史窗口与缓存矩阵并行，缓存组增加 40 MiB 联合预算，核验值缓存 8 MiB。两轮负载各静置 90 秒，检查 Watch 清零、FD 不超过启动值 + 2、周期压缩追平至保留窗口加 1 以内。诊断 trim 在验收采样后执行。
+固定 Koris 2845f076fabc207c1ed10ad37f0023540e1651d7。Kotlin/Native SDK 保持独立，以 msgtrans v1 请求、响应、Watch 和探测互操作。历史窗口与缓存矩阵并行，缓存组增加 40 MiB 联合预算，核验值缓存 8 MiB。两轮负载各静置 90 秒，检查 Watch 清零、FD 不超过启动值 + 2、周期压缩追平至保留窗口加 1 以内。诊断 trim 在验收采样后执行。
