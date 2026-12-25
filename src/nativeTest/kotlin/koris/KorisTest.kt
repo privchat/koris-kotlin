@@ -357,11 +357,34 @@ private suspend fun soak(port: Int) = coroutineScope {
 
 private suspend fun soakClient(port: Int, namespace: String): Int {
     val seconds = requireNotNull(getEnv("KORIS_SECONDS")).toInt()
+    val target = getEnv("KORIS_ROUNDS")?.toInt()?.also { require(it > 0) }
+    val profile = getEnv("KORIS_PROFILE") ?: "watch"
+    require(profile in setOf("put", "session", "watch"))
     val start = kotlin.time.TimeSource.Monotonic.markNow()
     val key = "/koris/v1/data/$namespace/stream".encoded()
     var batches = 0
     var rounds = 0
     var handle: KorisSession? = null
+    suspend fun writes(client: KorisClient) {
+        repeat(100) {
+            client.call("kv.put", buildJsonObject {
+                put("key", key)
+                put("value", batches.toString().encoded())
+            })
+            batches++
+            delay(95)
+        }
+    }
+    fun active() = target?.let { rounds < it } ?: (start.elapsedNow().inWholeSeconds < seconds)
+    if (profile == "put") {
+        withKoris(namespace, port) { client ->
+            do {
+                writes(client)
+                rounds++
+            } while (active())
+        }
+        return batches
+    }
     do {
         withKoris(namespace, port) { client ->
             val previous = handle
@@ -373,7 +396,7 @@ private suspend fun soakClient(port: Int, namespace: String): Int {
                     assertEquals(9, assertFailsWith<KorisException> { stale.resumeSession(previous) }.code)
                 }
             }
-            repeat(10) {
+            if (profile == "session") writes(client) else repeat(10) {
                 client.connection.feed { socket, id, events ->
                     val rev = client.call("kv.range", buildJsonObject { put("key", key) }, socket)
                         .getValue("header").jsonObject.getValue("revision").jsonPrimitive.long
@@ -399,7 +422,7 @@ private suspend fun soakClient(port: Int, namespace: String): Int {
             rounds++
             if (rounds % 30 == 0) println("KORIS_PROGRESS $namespace rounds=$rounds batches=$batches")
         }
-    } while (start.elapsedNow().inWholeSeconds < seconds)
+    } while (active())
     withKoris(namespace, port) { client ->
         client.revoke(handle!!.leaseId)
         assertTrue(client.addresses("orders").isEmpty())

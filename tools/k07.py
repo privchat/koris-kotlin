@@ -1,0 +1,124 @@
+"""Linux Release equal-work comparison. Each arm owns an isolated single-node store."""
+import concurrent.futures
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+interop = runpy.run_path(str(Path(__file__).with_name("koris-interop.py")))
+server, test = (Path(x).resolve(strict=True) for x in sys.argv[1:])
+rounds = int(os.getenv("KORIS_ROUNDS", "100"))
+workers = int(os.getenv("KORIS_WORKERS", "8"))
+output = Path("build/k07").resolve()
+output.mkdir(parents=True, exist_ok=True)
+arms = {"idle": 0, "put": 0, "put-compact": 1000, "session-compact": 1000,
+        "watch": 0, "watch-compact": 1000}
+ports = interop["ports"](3 * len(arms))
+
+
+def run(name, retention, addresses):
+    client, peer, metrics = addresses
+    url = f"http://127.0.0.1:{peer}"
+    args = [server, "--client-addr", f"127.0.0.1:{client}",
+            "--listen-metrics-url", f"127.0.0.1:{metrics}", "--listen-peer-urls", url,
+            "--initial-advertise-peer-urls", url, "--initial-cluster", f"default={url}",
+            "--auto-compaction-retention", str(retention), "--auto-compaction-interval-secs", "15"]
+    profile = name.split("-")[0]
+    http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with tempfile.TemporaryDirectory() as tmp, (output / (name + ".jsonl")).open("w") as report, \
+            tempfile.TemporaryFile() as log, subprocess.Popen(
+                args, cwd=tmp, stdout=log, stderr=subprocess.STDOUT,
+                env=dict(os.environ, K07_OBSERVE="1", TOKIO_WORKER_THREADS="2")) as node:
+        root = Path(tmp)
+        proc = Path(f"/proc/{node.pid}")
+        start = time.monotonic()
+
+        def sample(phase):
+            if node.poll() is not None:
+                raise RuntimeError(f"{name} server stopped")
+            status = (proc / "status").read_text()
+            used, mapped, free = (int(x) // 1024 for x in (root / "heap").read_text().split())
+            data = dict(seconds=round(time.monotonic()-start), phase=phase, allocated=used+mapped,
+                        mapped=mapped, free=free, fd=len(list((proc / "fd").iterdir())))
+            for field in ["VmRSS", "RssAnon", "RssFile", "Threads"]:
+                data[field] = int(re.search(rf"^{field}:\s+(\d+)", status, re.M)[1])
+            with http.open(f"http://127.0.0.1:{metrics}/metrics", timeout=5) as response:
+                body = response.read().decode()
+            for key in ("current_revision", "compact_revision", "watcher_total"):
+                match = re.search(rf"^etcd_debugging_mvcc_{key}\s+([0-9.e+-]+)", body, re.M)
+                data[key] = int(float(match[1])) if match else None
+            print(json.dumps(data), file=report, flush=True)
+            return data
+
+        def rest(phase, duration):
+            deadline = time.monotonic() + duration
+            while time.monotonic() < deadline:
+                time.sleep(min(15, max(0, deadline-time.monotonic())))
+                last = sample(phase)
+            return last
+
+        try:
+            interop["ready"](node, metrics)
+            points = [rest("ready", 10)]
+            for epoch in (1, 2):
+                phase = f"load{epoch}"
+                if profile == "idle":
+                    rest(phase, rounds * 10)
+                else:
+                    env = dict(os.environ, KORIS_DISPOSABLE="1", KORIS_PORT=str(client),
+                               KORIS_MODE="soak", KORIS_SECONDS="1", KORIS_ROUNDS=str(rounds),
+                               KORIS_PROFILE=profile, KORIS_WORKERS=str(workers))
+                    with tempfile.TemporaryFile() as out, subprocess.Popen(
+                            [test], env=env, stdout=out, stderr=subprocess.STDOUT, cwd=tmp) as child:
+                        deadline = time.monotonic() + rounds * 16 + 90
+                        try:
+                            while child.poll() is None:
+                                if time.monotonic() > deadline:
+                                    raise TimeoutError(name)
+                                try:
+                                    child.wait(timeout=15)
+                                except subprocess.TimeoutExpired:
+                                    sample(phase)
+                            out.seek(0)
+                            text = out.read().decode(errors="replace")
+                            marker = f"KORIS_SOAK_OK workers={workers} batches={workers*rounds*100}"
+                            if child.returncode or marker not in text.splitlines():
+                                raise RuntimeError(name + text[-1800:])
+                        finally:
+                            if child.poll() is None:
+                                child.kill()
+                points.append(sample(phase))
+                points.append(rest(f"rest{epoch}", 90))
+            (root / "trim.request").touch()
+            points.append(rest("trim", 15))
+            if not (root / "trim.done").exists():
+                raise RuntimeError("missing trim probe")
+            fields = ["VmRSS", "RssAnon", "allocated", "free", "fd", "current_revision",
+                      "compact_revision", "watcher_total"]
+            print(f"::notice title=K07-{name}::" + " ".join(
+                f"{key}=" + ",".join(str(p[key]) for p in points) for key in fields), flush=True)
+            if retention and not points[-1]["compact_revision"]:
+                raise RuntimeError(f"{name} compaction not observed")
+        finally:
+            node.terminate()
+            try:
+                node.wait(timeout=25)
+            except subprocess.TimeoutExpired:
+                node.kill()
+                raise
+            if node.returncode:
+                log.seek(0)
+                raise RuntimeError(name + log.read().decode(errors="replace")[-1200:])
+
+
+with concurrent.futures.ThreadPoolExecutor(len(arms)) as pool:
+    jobs = [pool.submit(run, name, retention, ports[i*3:i*3+3])
+            for i, (name, retention) in enumerate(arms.items())]
+    for job in jobs:
+        job.result()
