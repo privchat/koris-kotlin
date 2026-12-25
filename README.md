@@ -21,7 +21,7 @@ Build the Koris server and korisctl side by side at the revision pinned in the [
 
 ```sh
 ./gradlew checkSdkDependencies linkDebugTestMacosArm64 compileKotlinLinuxX64 compileKotlinLinuxArm64
-python3 -Bu tools/koris-interop.py ../retcd/target/debug/koris build/bin/macosArm64/debugTest/test.kexe
+python3 -Bu tools/koris-interop.py ../../privchat/koris/target/debug/koris build/bin/macosArm64/debugTest/test.kexe
 ```
 
 The runner starts isolated instances and checks real traffic, restart recovery, TLS and three-node failover. Running the Kotlin test binary alone skips live cases without fixture settings.

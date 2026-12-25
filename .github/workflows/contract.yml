@@ -16,8 +16,8 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
         with:
-          repository: zoujiaqing/retcd
-          ref: 43db9dc697f17fdac452f8f8858d797bda883574
+          repository: privchat/Koris
+          ref: ec2fe54b3492e9a446297ca598dc16039e3d889a
           path: build/koris
           persist-credentials: false
       - uses: actions/setup-java@v6.3.0
