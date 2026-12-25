@@ -10,7 +10,7 @@
 - [x] K-07C 过期游标触发快照重订阅并读到下一次配置，连续 40 次提前结束订阅。[Linux Native 契约](https://github.com/privchat/koris-kotlin/actions/runs/51816320418)
 - [x] K-07A 八轮矩阵完成。[对照 fcc4c0d](https://github.com/privchat/koris-kotlin/actions/runs/51815086038) 和 [修复 38e8883](https://github.com/privchat/koris-kotlin/actions/runs/51816320429) 共 332.8 万次写入，长期平台值待验。
 - [x] K-07B 热键历史容量回归，65,536 个版本压至 16 后数组容量为 16。页缓存、WAL 单变量对照已完成。
-- [ ] K-07B 继续按分配调用栈与 Raft 快照周期归因。压缩 Watch 组末轮静置堆仍高于首轮，需区分分配器波动和长寿命对象。
+- [x] K-07B 单节点刷盘时间戳无界增长已修复（736fc10）。六组各消除 6 MiB；[常规 Release](https://github.com/privchat/koris-kotlin/actions/runs/51841097562) 与 [分配栈诊断](https://github.com/privchat/koris-kotlin/actions/runs/51841097423)均通过。
 - [x] K-07D 静置 Watch 清零，FD 19～20，独占实例无残留租约，旧会话过期，四类 Memcheck 通过。
 - [ ] K-07 生产容量边界仍待验。按部署的峰值 revision 速率和最长回放要求设置保留窗口，长周期复核压缩后堆、FD、Watch 与重同步次数。
 
