@@ -22,6 +22,7 @@ arms = {"idle": 0, "put": 0, "put-compact": 1000, "session-compact": 1000,
 if os.getenv("K07_CACHE_PAIR") == "1":
     arms = {"put": 0, "put-small": 0, "watch": 0, "watch-small": 0,
             "watch-compact": 1000, "watch-compact-small": 1000}
+    arms["watch-compact-budget"] = 1000
 ports = interop["ports"](3 * len(arms))
 
 
@@ -31,7 +32,9 @@ def run(name, retention, addresses):
     args = [server, "--client-addr", f"127.0.0.1:{client}",
             "--listen-metrics-url", f"127.0.0.1:{metrics}", "--listen-peer-urls", url,
             "--initial-advertise-peer-urls", url, "--initial-cluster", f"default={url}",
-            "--auto-compaction-retention", str(retention), "--auto-compaction-interval-secs", "15"]
+            "--auto-compaction-retention", str(retention)]
+    if name.endswith("-budget"):
+        args += ["--cache-budget-bytes", str(40 << 20)]
     if name.endswith("-small"):
         args += ["--engine-cache-bytes", str(8 * 1024 * 1024)]
     profile = name.split("-")[0]
@@ -63,6 +66,10 @@ def run(name, retention, addresses):
                 if not match:
                     raise RuntimeError("missing gauge: " + key)
                 data[key] = int(float(match[1])) // 1024
+            if name.endswith("-budget"):
+                budget = re.search(r"^fastetcd_value_cache_budget_bytes\s+([0-9.e+-]+)", body, re.M)
+                if not budget or int(float(budget[1])) != (40 << 20) // 5:
+                    raise RuntimeError("wrong value cache share")
             print(json.dumps(data), file=report, flush=True)
             return data
 
@@ -109,12 +116,17 @@ def run(name, retention, addresses):
             points.append(rest("trim", 15))
             if not (root / "trim.done").exists():
                 raise RuntimeError("missing trim probe")
-            fields = ["VmRSS", "RssAnon", "allocated", "free", "fd", "current_revision",
+            fields = ["seconds", "Threads", "VmRSS", "RssAnon", "allocated", "free", "fd", "current_revision",
                       "compact_revision", "watcher_total", "key_index_bytes", "value_cache_bytes", "wal_cached_bytes"]
             print(f"::notice title=K07-{name}::" + " ".join(
                 f"{key}=" + ",".join(str(p[key]) for p in points) for key in fields), flush=True)
             if points[-1]["watcher_total"] != 0 or (profile != "idle" and not points[-1]["current_revision"]):
                 raise RuntimeError(f"{name} incomplete measurements or outstanding subscriptions")
+            for point in (points[2], points[4]):
+                if point["watcher_total"] != 0 or point["fd"] > points[0]["fd"] + 2:
+                    raise RuntimeError(f"{name} idle resources: {point}")
+                if retention and point["current_revision"] - point["compact_revision"] > retention + 1:
+                    raise RuntimeError(f"{name} compaction behind: {point}")
             if retention and not points[-1]["compact_revision"]:
                 raise RuntimeError(f"{name} compaction not observed")
         finally:

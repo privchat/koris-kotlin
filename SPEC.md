@@ -21,3 +21,7 @@
 手动触发时，history 每组每段 100 轮，cache 每组每段 60 轮，memcheck 只跑退出检查。变更诊断脚本的 main 推送默认只跑退出检查。三种模式均保留 Memcheck 日志，退出检测在两个 worker 下分别跑仅写一轮、Watch 一轮、三轮和十轮。每个案例以独立服务端进程启动，比较 possible 记录的栈和数量，禁用未初始化值检查，结果不能替代完整的内存安全审计。
 
 [修复后 Linux Memcheck](https://github.com/privchat/koris-kotlin/actions/runs/51777889152) 检查了仅写 200 次和 Watch 200、600、2,000 次的独立进程。确定、间接、可能丢失的分配均为 0。该结果验证监控线程退出路径。长稳曲线来自修复前的 ec2fe54，生产容量仍需按部署负载验收。
+
+## K-07 Linux Release
+
+固定 Koris 0ad083f1116a8693bbf52a4706cfb0b5c4d356ec。Kotlin/Native SDK 保持独立，以 msgtrans v1 请求、响应、Watch 和探测互操作。历史窗口与缓存矩阵并行，缓存组增加 40 MiB 联合预算，核验值缓存 8 MiB。两轮负载各静置 90 秒，检查 Watch 清零、FD 不超过启动值 + 2、周期压缩追平至保留窗口加 1 以内。诊断 trim 在验收采样后执行。

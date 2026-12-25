@@ -7,3 +7,5 @@
 - [x] K-07 启动监控资源回收。复现 EarlyServer 释放后重新绑定端口失败，[3f7a00c](https://github.com/privchat/Koris/commit/3f7a00c12ea1004c863d53018b9af87d6e2ee359) 增加安装路由前后端口复用回归。
 - [x] K-07 Linux Memcheck 对比。仅写与 Watch 四种负载的 possibly lost 从 [2,180 B / 8 块](https://github.com/privchat/koris-kotlin/actions/runs/51776531007) 降为 [0](https://github.com/privchat/koris-kotlin/actions/runs/51777889152)，确定与间接丢失均为 0。
 - [ ] K-07 生产容量边界仍待验。按部署的峰值 revision 速率和最长回放要求设置保留窗口，长周期复核压缩后堆、FD、Watch 与重同步次数。
+
+- [x] K-07 历史与缓存并行回归，新增联合预算、两次空闲回收断言。

@@ -29,7 +29,7 @@ def compact(record):
     frames = re.findall(r"(?:at|by) 0x[0-9a-fA-F]+: (.*)", record)
     symbols = [f.split(" (in ")[0] for f in frames]
     first = [s[:78] for s in symbols[:3]]
-    owner = next((s[:110] for s in symbols if "koris_server::" in s), "")
+    owner = next((s[:110] for s in symbols if "koris::server::" in s), "")
     return head + " " + " > ".join(first + [owner])
 
 
