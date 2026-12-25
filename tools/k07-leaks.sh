@@ -24,7 +24,16 @@ from pathlib import Path
 
 text = re.sub(r"^==[0-9]+== ?", "", Path(sys.argv[1]).read_text(), flags=re.M)
 records = [x for x in text.split("\n\n") if "possibly lost in loss record" in x]
-summary = " | ".join(" ".join(x.split()) for x in records)
+def compact(record):
+    head = record.splitlines()[0]
+    frames = re.findall(r"(?:at|by) 0x[0-9a-fA-F]+: (.*)", record)
+    symbols = [f.split(" (in ")[0] for f in frames]
+    first = [s[:78] for s in symbols[:3]]
+    owner = next((s[:110] for s in symbols if "koris_server::" in s), "")
+    return head + " " + " > ".join(first + [owner])
+
+
+summary = " | ".join(compact(x) for x in records) or "no possible losses"
 print("::notice title=K07-stacks-" + sys.argv[2] + "::" + summary[:12000].replace("%", "%25"))
 PYTHON
 grep -q 'ERROR SUMMARY: 0 errors' "$K07_LOG"
