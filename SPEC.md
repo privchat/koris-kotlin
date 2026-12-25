@@ -8,3 +8,16 @@
 - watch 和 changes 提供初次及合并刷新信号。收到通知后重新读取权威值。审计与逐条可靠投递须使用独立的持久化记录。
 - 普通会话在原进程认领，可迁移会话在同一集群剩余 TTL 内显式认领。并发认领只能有一个成功，成功后替换凭据。断线不能视为已撤销。
 - 地址以数字 IP 字符串返回。由调用方选择端口、转换地址和验证配置。读取错误向上传播，不能将错误视作空路由。
+
+## K-07 内存实验
+
+在 Linux x64 的 GitHub Actions 运行 `K-07 Linux Release memory`。用固定提交构建 Rust Release 服务端，额外链接 `tools/k07-heap.c`，仅设置 K07_OBSERVE 时启动诊断线程。Kotlin/Native 驱动使用 Debug 测试二进制，采集对象仅限服务端。原始样本为 `k07-linux-release` 工件中的 JSONL，内存单位 KiB，时间为启动后的单调秒数。
+
+- `KORIS_PROFILE=put` 保持连接重复覆盖同一键。`session` 每百次写入重连认领并验证旧凭据拒绝。`watch` 额外每十次写入订阅、逐次确认刷新，再取消。固定 `KORIS_ROUNDS` 时覆盖按秒计时的停止条件。
+- `K07_CACHE_PAIR=1` 对仅写、Watch、Watch 加压缩分别用 256 MiB 和 8 MiB 页缓存。取消该变量可运行空闲、仅写、仅写加压缩、会话加压缩、Watch、Watch 加压缩。压缩每 15 秒执行，保留最近 1000 个 revision。
+- 六个输出点依次是就绪、第一段结束、静置 90 秒、第二段结束、静置 90 秒和请求 trim 后 15 秒。allocated 为 uordblks 与 hblkhd 之和。不要用 RSS 减 allocated 估算泄漏。
+- 退出检测单独运行 `tools/k07-leaks.sh`，不启用堆采样。Valgrind 的额外耗时与内存不计入长稳曲线。
+
+手动触发时，history 每组每段 100 轮，cache 每组每段 60 轮，memcheck 只跑退出检查。变更诊断脚本的 main 推送默认只跑退出检查。三种模式均保留 Memcheck 日志，退出检测在两个 worker 下分别跑仅写一轮、Watch 一轮、三轮和十轮。每个案例以独立服务端进程启动，比较 possible 记录的栈和数量，禁用未初始化值检查，结果不能替代完整的内存安全审计。
+
+[修复后 Linux Memcheck](https://github.com/privchat/koris-kotlin/actions/runs/51777889152) 检查了仅写 200 次和 Watch 200、600、2,000 次的独立进程。确定、间接、可能丢失的分配均为 0。该结果验证监控线程退出路径。长稳曲线来自修复前的 ec2fe54，生产容量仍需按部署负载验收。
