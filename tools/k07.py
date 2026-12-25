@@ -13,7 +13,8 @@ import urllib.request
 
 interop = runpy.run_path(str(Path(__file__).with_name("koris-interop.py")))
 server, test = (Path(x).resolve(strict=True) for x in sys.argv[1:])
-rounds = int(os.getenv("KORIS_ROUNDS", "100"))
+epochs = 8
+rounds = int(os.getenv("KORIS_ROUNDS", "25"))
 workers = int(os.getenv("KORIS_WORKERS", "8"))
 output = Path("build/k07").resolve()
 output.mkdir(parents=True, exist_ok=True)
@@ -22,7 +23,8 @@ arms = {"idle": 0, "put": 0, "put-compact": 1000, "session-compact": 1000,
 if os.getenv("K07_CACHE_PAIR") == "1":
     arms = {"put": 0, "put-small": 0, "watch": 0, "watch-small": 0,
             "watch-compact": 1000, "watch-compact-small": 1000}
-    arms["watch-compact-budget"] = 1000
+    arms.update({"watch-compact-budget": 1000, "watch-compact-nowal": 1000,
+                 "watch-compact-tiny": 1000})
 ports = interop["ports"](3 * len(arms))
 
 
@@ -37,6 +39,10 @@ def run(name, retention, addresses):
         args += ["--cache-budget-bytes", str(40 << 20)]
     if name.endswith("-small"):
         args += ["--engine-cache-bytes", str(8 * 1024 * 1024)]
+    if name.endswith("-nowal"):
+        args += ["--wal-cache-bytes", "0"]
+    if name.endswith("-tiny"):
+        args += ["--engine-cache-bytes", str(2 << 20)]
     profile = name.split("-")[0]
     http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with tempfile.TemporaryDirectory() as tmp, (output / (name + ".jsonl")).open("w") as report, \
@@ -66,6 +72,11 @@ def run(name, retention, addresses):
                 if not match:
                     raise RuntimeError("missing gauge: " + key)
                 data[key] = int(float(match[1])) // 1024
+            for key in ("watch_resyncs_total", "watch_lag_cancels_total", "wal_segments"):
+                match = re.search(rf"^fastetcd_{key}\s+([0-9.e+-]+)", body, re.M)
+                if not match:
+                    raise RuntimeError("missing counter: " + key)
+                data[key] = int(float(match[1]))
             if name.endswith("-budget"):
                 budget = re.search(r"^fastetcd_value_cache_budget_bytes\s+([0-9.e+-]+)", body, re.M)
                 if not budget or int(float(budget[1])) != (40 << 20) // 5:
@@ -83,13 +94,13 @@ def run(name, retention, addresses):
         try:
             interop["ready"](node, metrics)
             points = [rest("ready", 10)]
-            for epoch in (1, 2):
+            for epoch in range(1, epochs + 1):
                 phase = f"load{epoch}"
                 if profile == "idle":
                     rest(phase, rounds * 10)
                 else:
                     env = dict(os.environ, KORIS_DISPOSABLE="1", KORIS_PORT=str(client),
-                               KORIS_MODE="soak", KORIS_SECONDS="1", KORIS_ROUNDS=str(rounds),
+                               K07_VERIFY_RELEASE="1", KORIS_MODE="soak", KORIS_SECONDS="1", KORIS_ROUNDS=str(rounds),
                                KORIS_PROFILE=profile, KORIS_WORKERS=str(workers))
                     with tempfile.TemporaryFile() as out, subprocess.Popen(
                             [test], env=env, stdout=out, stderr=subprocess.STDOUT, cwd=tmp) as child:
@@ -111,18 +122,24 @@ def run(name, retention, addresses):
                             if child.poll() is None:
                                 child.kill()
                 points.append(sample(phase))
-                points.append(rest(f"rest{epoch}", 90))
+                point = rest(f"rest{epoch}", 60)
+                points.append(point)
+                if profile != "idle" and point["current_revision"] - points[-3]["current_revision"] < workers * rounds * 100:
+                    raise RuntimeError(f"{name} missing writes: {point}")
+                if not retention and point["compact_revision"]:
+                    raise RuntimeError(f"{name} unexpected compaction: {point}")
             (root / "trim.request").touch()
             points.append(rest("trim", 15))
             if not (root / "trim.done").exists():
                 raise RuntimeError("missing trim probe")
             fields = ["seconds", "Threads", "VmRSS", "RssAnon", "allocated", "free", "fd", "current_revision",
-                      "compact_revision", "watcher_total", "key_index_bytes", "value_cache_bytes", "wal_cached_bytes"]
+                      "compact_revision", "watcher_total", "key_index_bytes", "value_cache_bytes", "wal_cached_bytes",
+                      "watch_resyncs_total", "watch_lag_cancels_total", "wal_segments"]
             print(f"::notice title=K07-{name}::" + " ".join(
                 f"{key}=" + ",".join(str(p[key]) for p in points) for key in fields), flush=True)
             if points[-1]["watcher_total"] != 0 or (profile != "idle" and not points[-1]["current_revision"]):
                 raise RuntimeError(f"{name} incomplete measurements or outstanding subscriptions")
-            for point in (points[2], points[4]):
+            for point in points[2:-1:2]:
                 if point["watcher_total"] != 0 or point["fd"] > points[0]["fd"] + 2:
                     raise RuntimeError(f"{name} idle resources: {point}")
                 if retention and point["current_revision"] - point["compact_revision"] > retention + 1:

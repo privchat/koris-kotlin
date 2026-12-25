@@ -385,11 +385,14 @@ class KorisClient internal constructor(
     /** A fresh snapshot is required initially, on changes and after any history gap. */
     fun changes(service: String): Flow<Unit> = invalidations("$root/config/${segment(service)}/current")
 
-    private fun invalidations(path: String): Flow<Unit> = flow {
+    internal fun invalidations(path: String, initialRevision: Long? = null): Flow<Unit> = flow {
+        // A saved cursor is usable once. Cancellation always requires a fresh range.
+        var cursor = initialRevision
         val key = path.encoded()
         while (currentCoroutineContext().isActive) {
-            val snapshot = call("kv.range", buildJsonObject { put("key", key) })
-            val revision = snapshot.getValue("header").jsonObject.getValue("revision").jsonPrimitive.long
+            val revision = cursor ?: call("kv.range", buildJsonObject { put("key", key) })
+                .getValue("header").jsonObject.getValue("revision").jsonPrimitive.long
+            cursor = null
             connection.feed { socket, id, events ->
                 try {
                     call("watch.subscribe", buildJsonObject {

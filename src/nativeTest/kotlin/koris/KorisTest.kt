@@ -71,7 +71,24 @@ class KorisTest {
                     writer.call("kv.compaction", buildJsonObject { put("revision", (rev + 1).toString()) })
                     val compacted = reader.call("watch", watchBody(rev))
                     assertTrue(compacted.getValue("canceled").jsonPrimitive.boolean)
-                    assertTrue(writer.publish("orders", "v2", "v3", mapOf("orders.conf" to "limit = 12")))
+                    // First emission is the initial subscription. The expired cursor must
+                    // cause a second subscription, which must receive a subsequent write.
+                    withTimeout(8000) {
+                        var signals = 0
+                        reader.invalidations("/koris/v1/data/test/config/orders/current", rev - 1)
+                            .take(3).collect {
+                                when (++signals) {
+                                    2 -> {
+                                        assertEquals("v2", source.currentRelease())
+                                        assertTrue(writer.publish("orders", "v2", "v3", mapOf("orders.conf" to "limit = 12")))
+                                    }
+                                    3 -> assertEquals("v3", source.currentRelease())
+                                }
+                            }
+                    }
+                    // More than the per-session limit, cancelling each collection early.
+                    repeat(40) { reader.changes("orders").first() }
+                    println("KORIS_RESYNC_OK")
                     assertEquals("v3", source.currentRelease())
                     suspend fun addresses() = reader.addresses("orders")
                     withKoris("other", port) { other ->
@@ -352,6 +369,20 @@ private suspend fun soak(port: Int) = coroutineScope {
     val workers = (getEnv("KORIS_WORKERS") ?: "1").toInt()
     require(workers in 1..32)
     val counts = (1..workers).map { n -> async { soakClient(port, "soak$n") } }.awaitAll()
+    if (getEnv("K07_VERIFY_RELEASE") == "1") {
+        withKoris("probe", port) { observer ->
+            if (getEnv("KORIS_PROFILE") == "watch") {
+                val expired = withKoris("probe", port) {
+                    it.registerSession("grace", "owner", "127.0.0.1", 3)
+                }
+                withTimeout(15000) { while (observer.addresses("grace").isNotEmpty()) delay(100) }
+                assertEquals(9, assertFailsWith<KorisException> { observer.resumeSession(expired) }.code)
+            }
+            withTimeout(15000) {
+                while (observer.call("lease.leases", buildJsonObject {})["leases"]?.jsonArray?.isNotEmpty() == true) delay(100)
+            }
+        }
+    }
     println("KORIS_SOAK_OK workers=$workers batches=${counts.sum()}")
 }
 

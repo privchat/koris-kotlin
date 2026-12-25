@@ -26,7 +26,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           repository: privchat/Koris
-          ref: 2845f076fabc207c1ed10ad37f0023540e1651d7
+          ref: fcc4c0d7386776da0846b3793d89a670dde0ee6a
           path: build/koris
           persist-credentials: false
       - uses: actions/setup-java@v6.3.0
@@ -39,11 +39,11 @@ jobs:
           cc -O2 -Wall -Werror -fPIC -c tools/k07-heap.c -o build/k07-heap.o
           cargo rustc --manifest-path build/koris/Cargo.toml --locked --release -p koris --bin koris -- -C link-arg="$PWD/build/k07-heap.o"
       - run: ./gradlew --no-daemon linkDebugTestLinuxX64
-      - name: Compare isolated stores across two equal workloads
+      - name: Compare isolated stores across eight equal workloads
         if: matrix.experiment != 'memcheck'
         env:
           K07_CACHE_PAIR: ${{ matrix.experiment == 'cache' && '1' || '0' }}
-          KORIS_ROUNDS: ${{ matrix.experiment == 'cache' && '60' || '100' }}
+          KORIS_ROUNDS: ${{ matrix.experiment == 'cache' && '15' || '25' }}
         run: python3 -Bu tools/k07.py build/koris/target/release/koris build/bin/linuxX64/debugTest/test.kexe
       - name: Check definite and indirect leaks after graceful shutdown
         if: matrix.experiment != 'cache'
