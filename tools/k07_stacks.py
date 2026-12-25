@@ -76,6 +76,10 @@ class Profile:
             for stack, size in counter.items():
                 frames = tuple(self.frame(pc) for pc in stack if pc)
                 if label == "large":
+                    # 16 pending timestamps fit below the large-allocation cutoff.
+                    if any("VecDeque<(u64, std::time::Instant)>" in f for f in frames) and any(
+                            "openraft::core::raft_core::RaftCore" in f for f in frames):
+                        raise RuntimeError(f"unbounded RaftCore flush queue: {size} bytes")
                     groups[describe(frames)] += size
                 folded[frames] += size
             top[label] = [(size, frames) for frames, size in folded.most_common(40)]
@@ -95,7 +99,7 @@ class Profile:
                       zip(self.rows, self.rows[1:]) if b[k] != a[k]]
             summary.append(f"{k}_changes={len(events)} last={events[-4:]}")
         # Keep representative causal frames for auditing without artifact access.
-        for size, frames in self.rows[-2][1][:10]:
-            trace = [s[:135] for s in frames if "::" in s and "k07_alloc" not in s][:5]
+        for size, frames in self.rows[-2][1][:5]:
+            trace = [s[:95] for s in frames if "::" in s and "k07_alloc" not in s][:4]
             summary.append(f"{size}B " + " <- ".join(trace))
         print(f"::notice title=K07B-{self.name}::" + " | ".join(summary).replace("%", "%25"), flush=True)

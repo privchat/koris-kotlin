@@ -15,3 +15,9 @@
 - [ ] K-07 生产容量边界仍待验。按部署的峰值 revision 速率和最长回放要求设置保留窗口，长周期复核压缩后堆、FD、Watch 与重同步次数。
 
 - [x] K-07 历史与缓存并行回归，新增联合预算、两次空闲回收断言。
+
+## 跨 SDK 验收
+
+- [ ] 对齐 Rust 端 1 MiB JSON 载荷边界和结构化错误。Kotlin 现有发送端 require 不能覆盖响应与推送解码。
+- [ ] 以 /koris/v1/data/staging/kv/active-policy 为共享向量，实测 Kotlin 写 Rust 读及反向读写，覆盖缺失与空值。保留现有原始 KV 和命名空间分工。
+- [ ] 在底层 transport 具备能力后验证 CA 和 SPKI 轮换；未对齐前按各自已支持的远程信任策略部署。
