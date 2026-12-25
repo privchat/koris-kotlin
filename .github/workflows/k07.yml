@@ -1,9 +1,14 @@
 name: K-07 Linux Release memory
 on:
   workflow_dispatch:
+    inputs:
+      experiment:
+        type: choice
+        options: [history, cache, memcheck]
+        default: history
   push:
     branches: [main]
-    paths: ['.github/workflows/k07.yml', 'tools/k07.py', 'tools/k07-heap.c']
+    paths: ['.github/workflows/k07.yml', 'tools/k07.py', 'tools/k07-heap.c', 'tools/k07-leaks.sh']
 permissions:
   contents: read
 jobs:
@@ -31,18 +36,22 @@ jobs:
           cargo rustc --manifest-path build/koris/Cargo.toml --locked --release -p koris-server --bin koris -- -C link-arg="$PWD/build/k07-heap.o"
       - run: ./gradlew --no-daemon linkDebugTestLinuxX64
       - name: Compare six isolated stores across two equal workloads
+        if: github.event_name == 'workflow_dispatch' && inputs.experiment != 'memcheck'
         env:
-          K07_CACHE_PAIR: "1"
-          KORIS_ROUNDS: "60"
+          K07_CACHE_PAIR: ${{ inputs.experiment == 'cache' && '1' || '0' }}
+          KORIS_ROUNDS: ${{ inputs.experiment == 'cache' && '60' || '100' }}
         run: python3 -Bu tools/k07.py build/koris/target/release/koris build/bin/linuxX64/debugTest/test.kexe
       - name: Check definite and indirect leaks after graceful shutdown
-        if: always() && !cancelled()
-        run: bash tools/k07-leaks.sh build/koris/target/release/koris build/bin/linuxX64/debugTest/test.kexe
+        run: |
+          for pair in put:1 watch:1 watch:3 watch:10; do
+            KORIS_PROFILE="${pair%:*}" KORIS_ROUNDS="${pair#*:}" bash tools/k07-leaks.sh \
+              build/koris/target/release/koris build/bin/linuxX64/debugTest/test.kexe
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: k07-linux-release
           path: |
             build/k07/*.jsonl
-            build/k07/memcheck.log
+            build/k07/memcheck-*.log
           retention-days: 30
