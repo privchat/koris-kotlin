@@ -26,15 +26,23 @@ jobs:
           java-version: '17'
       - name: Link Release server with diagnostic glibc observer
         run: |
-          sudo apt-get update && sudo apt-get install -y protobuf-compiler
+          sudo apt-get update && sudo apt-get install -y protobuf-compiler valgrind
           cc -O2 -Wall -Werror -fPIC -c tools/k07-heap.c -o build/k07-heap.o
           cargo rustc --manifest-path build/koris/Cargo.toml --locked --release -p koris-server --bin koris -- -C link-arg="$PWD/build/k07-heap.o"
       - run: ./gradlew --no-daemon linkDebugTestLinuxX64
       - name: Compare six isolated stores across two equal workloads
+        env:
+          K07_CACHE_PAIR: "1"
+          KORIS_ROUNDS: "60"
         run: python3 -Bu tools/k07.py build/koris/target/release/koris build/bin/linuxX64/debugTest/test.kexe
+      - name: Check definite and indirect leaks after graceful shutdown
+        if: always() && !cancelled()
+        run: bash tools/k07-leaks.sh build/koris/target/release/koris build/bin/linuxX64/debugTest/test.kexe
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: k07-linux-release
-          path: build/k07/*.jsonl
+          path: |
+            build/k07/*.jsonl
+            build/k07/memcheck.log
           retention-days: 30
