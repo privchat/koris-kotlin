@@ -25,6 +25,12 @@ if os.getenv("K07_CACHE_PAIR") == "1":
             "watch-compact": 1000, "watch-compact-small": 1000}
     arms.update({"watch-compact-budget": 1000, "watch-compact-nowal": 1000,
                  "watch-compact-tiny": 1000})
+sampling = os.getenv("K07_STACKS") == "1"
+if sampling:
+    # Keep stack bookkeeping out of the RSS and Memcheck reference runs.
+    import k07_stacks
+    arms = {"watch-compact": 1000, "watch-small": 1000, "put-compact": 1000,
+            "watch-slow": 1000, "watch-wide": 10000, "watch-short": 1000}
 ports = interop["ports"](3 * len(arms))
 
 
@@ -43,6 +49,8 @@ def run(name, retention, addresses):
         args += ["--wal-cache-bytes", "0"]
     if name.endswith("-tiny"):
         args += ["--engine-cache-bytes", str(2 << 20)]
+    if sampling:
+        args += ["--snapshot-count", {"watch-slow": "20000", "watch-short": "2000"}.get(name, "5000")]
     profile = name.split("-")[0]
     http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with tempfile.TemporaryDirectory() as tmp, (output / (name + ".jsonl")).open("w") as report, \
@@ -52,6 +60,8 @@ def run(name, retention, addresses):
         root = Path(tmp)
         proc = Path(f"/proc/{node.pid}")
         start = time.monotonic()
+
+        sampler = k07_stacks.Profile(root, name, server, output) if sampling else None
 
         def sample(phase):
             if node.poll() is not None:
@@ -77,6 +87,17 @@ def run(name, retention, addresses):
                 if not match:
                     raise RuntimeError("missing counter: " + key)
                 data[key] = int(float(match[1]))
+            for key, metric in (("applied", "etcd_server_proposals_applied_total"),
+                                ("snapshot", "koris_raft_snapshot_index"),
+                                ("purged", "koris_raft_purged_index"),
+                                ("synced", "koris_wal_synced_purge_index"),
+                                ("durable", "fastetcd_checkpoint_durable_applied_index")):
+                match = re.search(rf"^{metric}\s+([0-9.e+-]+)", body, re.M)
+                if not match:
+                    raise RuntimeError("missing gauge: " + metric)
+                data[key] = int(float(match[1]))
+            if sampler:
+                sampler.sample(data)
             if name.endswith("-budget"):
                 budget = re.search(r"^fastetcd_value_cache_budget_bytes\s+([0-9.e+-]+)", body, re.M)
                 if not budget or int(float(budget[1])) != (40 << 20) // 5:
@@ -110,7 +131,7 @@ def run(name, retention, addresses):
                                 if time.monotonic() > deadline:
                                     raise TimeoutError(name)
                                 try:
-                                    child.wait(timeout=15)
+                                    child.wait(timeout=4 if sampling else 15)
                                 except subprocess.TimeoutExpired:
                                     sample(phase)
                             out.seek(0)
@@ -132,11 +153,16 @@ def run(name, retention, addresses):
             points.append(rest("trim", 15))
             if not (root / "trim.done").exists():
                 raise RuntimeError("missing trim probe")
-            fields = ["seconds", "Threads", "VmRSS", "RssAnon", "allocated", "free", "fd", "current_revision",
+            if sampler:
+                sampler.finish(points)
+            fields = ["applied", "snapshot", "purged", "synced", "durable", "seconds", "Threads", "VmRSS", "RssAnon", "allocated", "free", "fd", "current_revision",
                       "compact_revision", "watcher_total", "key_index_bytes", "value_cache_bytes", "wal_cached_bytes",
                       "watch_resyncs_total", "watch_lag_cancels_total", "wal_segments"]
-            print(f"::notice title=K07-{name}::" + " ".join(
-                f"{key}=" + ",".join(str(p[key]) for p in points) for key in fields), flush=True)
+            if profile != "idle" and not (0 < points[-1]["synced"] <= points[-1]["purged"] <= points[-1]["snapshot"]):
+                raise RuntimeError(f"{name} missing snapshot/purge evidence: {points[-1]}")
+            if not sampling:
+                print(f"::notice title=K07-{name}::" + " ".join(
+                    f"{key}=" + ",".join(str(p[key]) for p in points) for key in fields), flush=True)
             if points[-1]["watcher_total"] != 0 or (profile != "idle" and not points[-1]["current_revision"]):
                 raise RuntimeError(f"{name} incomplete measurements or outstanding subscriptions")
             for point in points[2:-1:2]:
