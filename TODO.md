@@ -29,5 +29,5 @@
 - [x] 校对 50 个操作码、120 个字段和双向测试向量。真实 TLS 下 Rust 读取 Kotlin 发布的 v4 配置指针。
 - [x] 单键 Watch 断线恢复、慢订阅重同步、分页读取、缓存写入和显式换历史。跨节点移交和三节点切主通过本地验收。
 - [x] Linux ARM64 原生服务端和双客户端互通，Linux x64 Kotlin 程序在 QEMU 上通过互通。K-07 历史 6 组、缓存 9 组、分配栈 6 组和退出检查 4 组通过。
-- [x] CI 固定 Koris 2bd989d1、koris-client 01425714 和协议 9c4ce3be，同时验证 Rust 与 Kotlin 客户端。
+- [x] CI 固定 Koris 84d7264b、koris-client 65536ffe 和协议 9c4ce3be，同时验证 Rust 与 Kotlin 客户端。
 - [x] 4 客户端 Watch 压测 15 分钟完成 31700 批。会话超时后租约归零，静置 60 秒后服务端 19 FD。详见 Koris docs/benchmarks/kp09.md。
