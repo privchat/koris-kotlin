@@ -48,12 +48,14 @@ class Configuration internal constructor(
 }
 
 internal fun String.encoded() = Base64.encode(encodeToByteArray())
-private fun segment(value: String): String {
+internal fun segment(value: String): String {
     require(value.matches(Regex("[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}")))
     return value
 }
 
-class KorisException(val code: Int) : Exception("koris error $code")
+class KorisException(val code: Int) : Exception("koris error $code") {
+    val status = ErrorCode.decode(code)
+}
 
 /** One local connection per block. A failed write is never replayed implicitly. */
 @OptIn(DelicateCoroutinesApi::class, ExperimentalCoroutinesApi::class)
@@ -101,7 +103,7 @@ private suspend fun <T> session(
     newSingleThreadContext("koris-io").use { dispatcher ->
         val worker = launch(dispatcher) {
             neton.io.net.runReactor {
-                val link = Link(this, transport)
+                val link = Link(this, transport, token)
                 ready.complete(link)
                 try {
                     stop.await()
@@ -114,7 +116,7 @@ private suspend fun <T> session(
             if (!ready.isCompleted) ready.completeExceptionally(cause ?: IllegalStateException("reactor stopped"))
         }
         try {
-            block(KorisClient(ready.await(), root, token))
+            block(KorisClient(ready.await(), root))
         } finally {
             stop.complete(Unit)
             withContext(NonCancellable) { worker.join() }
@@ -123,11 +125,12 @@ private suspend fun <T> session(
 }
 
 /** Connection creation belongs to the reactor. Only the next operation may reconnect. */
-internal class Link(private val scope: CoroutineScope, private val transport: ClientTransport) {
+internal class Link(private val scope: CoroutineScope, private val transport: ClientTransport, private val token: String?) {
     private val lock = Mutex()
     private var current: Connection? = null
     private var closed = false
     private var sequence = 0L
+    private var clusterId: ULong? = null
     private val feeds = mutableMapOf<Long, Pair<Connection, Channel<JsonObject>>>()
 
     suspend fun open(): Connection = lock.withLock {
@@ -136,15 +139,15 @@ internal class Link(private val scope: CoroutineScope, private val transport: Cl
             withTimeoutOrNull(5000) {
                 val socket = Transport.connect(scope, transport)
                 socket.onRequest { payload, kind ->
-                    if (kind == 3 && payload.contentEquals("ping".encodeToByteArray())) "pong".encodeToByteArray()
+                    if (kind == BizType.SessionProbe.code && payload.isEmpty()) byteArrayOf(0,0)
                     else byteArrayOf()
                 }
                 socket.launch {
                     try {
                         socket.events().collect { message ->
-                            if (message.bizType != 2) return@collect
-                            val event = Json.parseToJsonElement(message.payload.decodeToString()).jsonObject
-                            val id = event.getValue("id").jsonPrimitive.long
+                            if (message.bizType != BizType.WatchPush.code) return@collect
+                            val event = Binary.push(message.payload)
+                            val id = event.getValue("id").jsonPrimitive.longOrNull ?: return@collect
                             lock.withLock {
                                 val (owner, events) = feeds[id] ?: return@withLock
                                 if (owner === socket) {
@@ -165,15 +168,27 @@ internal class Link(private val scope: CoroutineScope, private val transport: Cl
                         }
                     }
                 }
+                try {
+                    val id = Binary.welcome(socket.request(Binary.hello, bizType = BizType.Hello.code, timeoutMillis = 4000))
+                    check(clusterId == null || clusterId == id) { "Koris cluster changed" }
+                    clusterId = id
+                    if (token != null) {
+                        val payload = Binary.request(BizType.Bind, buildJsonObject { put("token",token) })
+                        Binary.reply(socket.request(payload, bizType = BizType.Bind.code, timeoutMillis = 4000))
+                    }
+                } catch (failure: Throwable) {
+                    withContext(NonCancellable) { socket.close() }
+                    throw failure
+                }
                 current = socket
                 socket
             } ?: throw KorisException(4)
         }
     }
 
-    suspend fun request(bytes: ByteArray, socket: Connection): ByteArray {
+    suspend fun request(op: BizType, bytes: ByteArray, socket: Connection): ByteArray {
         try {
-            return socket.request(bytes, bizType = 1, timeoutMillis = 6000)
+            return socket.request(bytes, bizType = op.code, timeoutMillis = 6000)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
@@ -191,6 +206,7 @@ internal class Link(private val scope: CoroutineScope, private val transport: Cl
         val events = Channel<JsonObject>(capacity)
         val id = lock.withLock {
             check(current === socket)
+            if (feeds.size >= 16 || sequence == Long.MAX_VALUE) throw KorisException(8)
             (++sequence).also { feeds[it] = socket to events }
         }
         return try {
@@ -214,20 +230,11 @@ class KorisSession internal constructor(val leaseId: Long, internal val proof: S
 
 class KorisClient internal constructor(
     internal val connection: Link,
-    private val root: String,
-    private val token: String?,
+    internal val root: String,
 ) {
     internal suspend fun call(op: String, body: JsonObject, socket: Connection? = null): JsonObject {
-        val bytes = buildJsonObject {
-            put("op", op)
-            put("body", body)
-            token?.let { put("token", it) }
-        }.toString().encodeToByteArray()
-        require(bytes.size <= 1048576)
-        val reply = connection.request(bytes, socket ?: connection.open())
-        val envelope = Json.parseToJsonElement(reply.decodeToString(throwOnInvalidSequence = true)).jsonObject
-        envelope["error"]?.let { throw KorisException(it.jsonObject.getValue("code").jsonPrimitive.int) }
-        return envelope.getValue("result").jsonObject
+        val kind = BizType.named(op)
+        return Binary.reply(connection.request(kind, Binary.request(kind, body), socket ?: connection.open()))
     }
 
     private suspend fun values(key: String, prefix: Boolean = false): List<String> {
@@ -248,10 +255,8 @@ class KorisClient internal constructor(
     suspend fun get(key: String): String? = values("$root/kv/${segment(key)}").singleOrNull()
 
     suspend fun put(key: String, value: String) {
-        call("kv.put", buildJsonObject {
-            put("key", "$root/kv/${segment(key)}".encoded())
-            put("value", value.encoded())
-        })
+        val data = Binary.put("$root/kv/${segment(key)}".encodeToByteArray(), value.encodeToByteArray())
+        Binary.reply(connection.request(BizType.KvPut, data, connection.open()))
     }
 
     suspend fun delete(key: String): Boolean {
@@ -395,12 +400,13 @@ class KorisClient internal constructor(
             cursor = null
             connection.feed { socket, id, events ->
                 try {
-                    call("watch.subscribe", buildJsonObject {
+                    val ack = call("watch.subscribe", buildJsonObject {
                         put("id", id)
                         put("key", key)
                         put("start_revision", revision + 1)
                         put("coalesce_ms", 25)
                     }, socket)
+                    check(ack.getValue("id").jsonPrimitive.long == id)
                     emit(Unit)
                     for (event in events) {
                         if (event["canceled"]?.jsonPrimitive?.boolean == true) break

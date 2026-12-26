@@ -43,3 +43,13 @@ Koris 38e8883（对照 fcc4c0d），单节点 Linux Release，每组独立目录
 - 对照为 5000 个提案触发快照、保留 1000 个 revision。分别改变快照频率至 2000 或 20000 个提案、保留窗口至 10000、页缓存至 8 MiB，另有仅写组。索引进度以实际完成为准；采样间隔内多次推进可能合并。相邻采样不证明单个事件造成内存变化。
 
 [736fc10](https://github.com/privchat/Koris/commit/736fc10) 修复单节点 LeaderFlush 已完成时间戳随提交次数增长的问题。单节点不发送 Replicate，追加日志时也必须按完成序号回收，保留未刷盘项，队列上限 16。[常规 Release](https://github.com/privchat/koris-kotlin/actions/runs/51841097562) 与 [分配栈诊断](https://github.com/privchat/koris-kotlin/actions/runs/51841097423) 均通过。六组末轮 OpenRaft 大块存活分配均从 6814 降至 670 KiB。保留 1000 revision 的 Watch 组末轮 glibc 在用堆从 13217 降至 7314 KiB，RSS 从 47760 变为 50620 KiB。已验证队列有界，未承诺进程 RSS 上限。
+
+## KP-01～10 二进制迁移
+
+[跨仓契约](https://github.com/privchat/koris-protocol/blob/main/SPEC.md) 取代客户端 JSON 线协议。原 v1 实测记录仅作对照。
+
+Hello 在每次新连接上执行，重连后的集群 ID 必须一致。请求使用 msgtrans 的超时和关联，断线不重放写请求。Watch 先注册有界通道，核对响应 ID，按连接对象和订阅 ID 隔离推送。单连接至多 16 个订阅。
+
+readSnapshot(pageSize) 在当前命名空间的 KV 区间固定第一次读取的 R。后页仅接受相同集群、按键前进且修改版本不超过 R 的记录。单帧超长时页宽减半，发生压缩则丢弃中间结果，最多尝试三次。总计最多 65536 项及 4 MiB 键值内容。缺失和空串不同。
+
+configSnapshot(service) 在活动指针的版本读取不可变发布文档。configUpdates 先校验本地缓存，再订阅指针并重读，网络错误采用有界退避，鉴权拒绝结束收集。调用方收到拒绝后应停止使用旧视图。缓存仅允许显式列出的非敏感文件，私有目录由应用管理。写入按作用域串行并校验摘要，拒绝迟到或同版冲突。resetHistory 只接受另一历史标识和在线基线，调用方必须在回调中完成授权、独立核验与审计，失败时抛出异常。成功后使用返回的新缓存实例。

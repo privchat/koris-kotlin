@@ -18,6 +18,16 @@
 
 ## 跨 SDK 验收
 
-- [ ] 对齐 Rust 端 1 MiB JSON 载荷边界和结构化错误。Kotlin 现有发送端 require 不能覆盖响应与推送解码。
-- [ ] 以 /koris/v1/data/staging/kv/active-policy 为共享向量，实测 Kotlin 写 Rust 读及反向读写，覆盖缺失与空值。保留现有原始 KV 和命名空间分工。
+- [x] 对齐 Rust 端 1 MiB 二进制载荷边界和结构化错误。Kotlin 已在响应与推送解码前检查长度。
+- [x] 以 /koris/v1/data/test/kv/from-rust 和 from-kotlin 为共享向量，实测 Kotlin 写 Rust 读及反向读写，覆盖缺失与空值。保留现有原始 KV 和命名空间分工。
 - [ ] 在底层 transport 具备能力后验证 CA 和 SPKI 轮换；未对齐前按各自已支持的远程信任策略部署。
+
+## KP-01～10 二进制迁移
+
+[跨仓契约](https://github.com/privchat/koris-protocol/blob/main/TODO.md) 取代客户端 JSON 线协议。原 v1 实测记录仅作对照。
+
+- [x] 校对 50 个操作码、120 个字段和双向测试向量。真实 TLS 下 Rust 读取 Kotlin 发布的 v4 配置指针。
+- [x] 单键 Watch 断线恢复、慢订阅重同步、分页读取、缓存写入和显式换历史。跨节点移交和三节点切主通过本地验收。
+- [x] Linux ARM64 原生服务端和双客户端互通，Linux x64 Kotlin 程序在 QEMU 上通过互通。K-07 历史 6 组、缓存 9 组、分配栈 6 组和退出检查 4 组通过。
+- [x] CI 固定 Koris 2bd989d1、koris-client 01425714 和协议 9c4ce3be，同时验证 Rust 与 Kotlin 客户端。
+- [x] 4 客户端 Watch 压测 15 分钟完成 31700 批。会话超时后租约归零，静置 60 秒后服务端 19 FD。详见 Koris docs/benchmarks/kp09.md。

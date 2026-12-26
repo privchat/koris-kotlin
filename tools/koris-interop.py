@@ -75,6 +75,14 @@ def verify_admin(server, directory, host, client, admin, password):
             raise RuntimeError(f"korisctl {args[0]} returned {p.returncode}: {p.stderr[:150]}")
         return p.stdout.strip()
 
+    for ca, name, ok in [("root.pem", host, True), ("other.pem", host, False),
+                         ("root.pem", "wrong.example", False)]:
+        probe = subprocess.run([server.with_name("korisctl"), "--addr", f"{host}:{client}",
+                                "--ca", ca, "--server-name", name, "login", "root"],
+                               env=dict(os.environ, KORIS_PASSWORD=password), cwd=directory,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=12)
+        if (probe.returncode == 0) != ok:
+            raise RuntimeError(f"CA policy mismatch for {ca}, {name}")
     ctl("status", cert="other.pem", ok=False)
     token = ctl("login", "root")
     if not token:
@@ -110,11 +118,18 @@ def run(server, test, directory):
     url = f"http://127.0.0.1:{peer}"
     password = secrets.token_hex(20)
     host = str(ipaddress.ip_address(os.getenv("KORIS_TLS_HOST", "127.0.0.1")))
-    for name in ("server", "other"):
+    for name in ("root", "other"):
         subprocess.run(["openssl", "req", "-x509", "-nodes", "-newkey", "rsa:2048",
-                        "-days", "1", "-subj", "/CN=koris.test", "-addext", f"subjectAltName=IP:{host}",
+                        "-days", "1", "-subj", f"/CN=koris-{name}-ca", "-addext", "basicConstraints=critical,CA:TRUE",
                         "-keyout", name + ".key", "-out", name + ".pem"],
                        cwd=directory, check=True, stderr=subprocess.PIPE)
+    Path(directory, "extensions").write_text(
+        f"subjectAltName=IP:{host}\nbasicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n")
+    subprocess.run(["openssl", "req", "-new", "-nodes", "-newkey", "rsa:2048", "-subj", "/CN=koris.test",
+                    "-keyout", "server.key", "-out", "server.csr"], cwd=directory, check=True, stderr=subprocess.PIPE)
+    subprocess.run(["openssl", "x509", "-req", "-in", "server.csr", "-CA", "root.pem", "-CAkey", "root.key",
+                    "-CAcreateserial", "-days", "1", "-extfile", "extensions", "-out", "server.pem"],
+                   cwd=directory, check=True, stderr=subprocess.PIPE)
     for phase in ("live", "restart", "tls"):
         restart = phase != "live"
         args = [
@@ -137,21 +152,31 @@ def run(server, test, directory):
                         env.pop("KORIS_RESTART", None)
                         env.pop("KORIS_MODE", None)
                         env["KORIS_TEST_PASSWORD"] = password
+                        env["KORIS_CACHE_PATH"] = str(Path(directory, "cache.bin"))
                         if phase == "tls":
                             verify_admin(server, directory, host, client, admin, password)
                             env.update(KORIS_MODE="tls", KORIS_HOST=host,
-                                       KORIS_CA=Path(directory, "server.pem").read_text(),
+                                       KORIS_CA=Path(directory, "root.pem").read_text(),
                                        KORIS_WRONG_CA=Path(directory, "other.pem").read_text())
                         elif restart:
                             env["KORIS_RESTART"] = "1"
+                        rust = env.get("KORIS_RUST_INTEROP") if phase == "live" else None
+                        if rust:
+                            subprocess.run([rust, "seed"], env=env, cwd=directory, check=True, timeout=15)
                         run_test = subprocess.run([test], env=env, cwd=directory, timeout=50,
                                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
                         print(run_test.stdout.decode(errors="replace"))
                         run_test.check_returncode()
+                        if rust:
+                            subprocess.run([rust, "verify"], env=env, cwd=directory, check=True, timeout=15)
+                            print("KORIS_RUST_KOTLIN_OK")
                         marker = b"KORIS_RESTART_OK" if restart else b"KORIS_LIVE_OK"
                         if phase == "tls":
                             marker = b"KORIS_TLS_OK"
-                        if phase == "live" and b"KORIS_SESSION_PUSH_OK" not in run_test.stdout.splitlines():
+                            if env.get("KORIS_RUST_INTEROP"):
+                                subprocess.run([env["KORIS_RUST_INTEROP"], "tls"], env=env,
+                                               cwd=directory, check=True, timeout=25)
+                        if phase == "live" and not {b"KORIS_SESSION_PUSH_OK",b"KORIS_CACHE_OK"} <= set(run_test.stdout.splitlines()):
                             raise RuntimeError("missing session/push contract")
                         if marker not in run_test.stdout.splitlines():
                             raise RuntimeError("Native interop contract did not execute")
@@ -286,6 +311,11 @@ def soak(server, test, directory, seconds):
     args = [server, "--data-dir", directory + "/db", "--client-addr", f"127.0.0.1:{client}",
             "--listen-metrics-url", f"127.0.0.1:{metrics}", "--listen-peer-urls", url,
             "--initial-advertise-peer-urls", url, "--initial-cluster", f"default={url}"]
+    if "KORIS_SOAK_RETENTION" in os.environ:
+        retention = int(os.environ["KORIS_SOAK_RETENTION"])
+        if retention < 0:
+            raise ValueError("negative retention")
+        args.extend(["--auto-compaction-retention", str(retention)])
     env = dict(os.environ, KORIS_PORT=str(client), KORIS_DISPOSABLE="1",
                KORIS_MODE="soak", KORIS_SECONDS=str(seconds))
     with tempfile.TemporaryFile() as log, subprocess.Popen(args, cwd=directory, stdout=log,
@@ -293,6 +323,16 @@ def soak(server, test, directory, seconds):
         try:
             ready(node, metrics)
             start = time.monotonic()
+            idle = int(os.environ.get("KORIS_SOAK_IDLE", "0"))
+
+            def sample(stage):
+                rss = subprocess.check_output(["ps", "-o", "rss=", "-p", str(node.pid)], text=True)
+                files = subprocess.check_output(["lsof", "-nP", "-p", str(node.pid), "-Ff"], text=True)
+                count = sum(f.startswith("f") and f[1:].isdigit() for f in files.splitlines())
+                print(f"{stage} server_rss_KiB={rss.strip()} fd={count}", flush=True)
+
+            if idle > 0:
+                sample("ready")
             with tempfile.TemporaryFile() as out, subprocess.Popen([test], cwd=directory, env=env,
                     stdout=out, stderr=subprocess.STDOUT) as child:
                 try:
@@ -314,6 +354,10 @@ def soak(server, test, directory, seconds):
                 finally:
                     if child.poll() is None:
                         child.kill()
+            if idle > 0:
+                sample("client_exit")
+                time.sleep(idle)
+                sample("idle")
         finally:
             node.terminate()
             try:

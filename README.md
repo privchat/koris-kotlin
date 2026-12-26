@@ -13,7 +13,7 @@ suspend fun activePolicy(port: Int): String? =
     }
 ```
 
-Use plain connections only on loopback. For remote hosts use `withKorisTls` with a trusted CA and a token. Keep the scope open for the lifetime of registrations and subscriptions. All data keys use the fixed prefix `/koris/v1/data` followed by the namespace. See [the contract](SPEC.md).
+Use plain connections only on loopback. For remote hosts use `withKorisTls` with a trusted CA and a token. Keep the scope open for the lifetime of registrations and subscriptions. Use Koris Binary 1 on both ends. The KV path is `/koris/v1/data/{namespace}/kv/{key}`. Verify the field and operation tables with `python3 tools/check-protocol.py ../koris-protocol`. See [the contract](SPEC.md).
 
 ## Verification
 
@@ -25,3 +25,13 @@ python3 -Bu tools/koris-interop.py ../../privchat/koris/target/debug/koris build
 ```
 
 The runner starts isolated instances and checks real traffic, restart recovery, TLS and three-node failover. Running the Kotlin test binary alone skips live cases without fixture settings.
+
+For the full binary contract, run `python3 tools/check-protocol.py /path/to/koris-protocol`.
+Build `cargo build --locked --example interop` in koris-client and set
+`KORIS_RUST_INTEROP` to the absolute path of its target/debug/examples/interop
+before running the fixture. This additionally checks bidirectional KV reads and
+authenticated TLS access to a release published by Kotlin.
+
+Use `readSnapshot(pageSize = 128)` for a consistent KV view. For configuration,
+use `configSnapshot(service)` or collect `configUpdates(service, cache, validate)`.
+Only cache explicitly approved non-secret files in a private directory.

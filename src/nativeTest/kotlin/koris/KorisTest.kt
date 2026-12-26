@@ -34,6 +34,16 @@ class KorisTest {
                         println("KORIS_RESTART_OK")
                         return@read
                     }
+                    if (getEnv("KORIS_RUST_INTEROP") != null) {
+                        assertEquals("Rust → Kotlin", reader.get("from-rust"))
+                        writer.put("from-kotlin", "Kotlin → Rust")
+                        writer.put("empty", "")
+                        val page = reader.readSnapshot(1)
+                        assertEquals("Rust → Kotlin", page.entries["from-rust"])
+                        assertEquals("Kotlin → Rust", page.entries["from-kotlin"])
+                        assertEquals("", page.entries["empty"])
+                        assertEquals(3, page.entries.size)
+                    }
                     assertNull(reader.get("flag"))
                     assertTrue(writer.compareAndSet("flag", null, ""))
                     assertEquals("", reader.get("flag"))
@@ -53,6 +63,20 @@ class KorisTest {
                     assertTrue(writer.publish("orders", null, "v1", files))
                     assertEquals("v1", source.currentRelease())
                     assertEquals(files, source.readRelease("v1"))
+                    val initial=reader.configSnapshot("orders")
+                    assertEquals(files,initial.files)
+                    val path=requireNotNull(getEnv("KORIS_CACHE_PATH"))
+                    val cache=SnapshotCache(path,initial.clusterId,"history1","test","orders","dev",files.keys)
+                    assertNull(cache.load())
+                    val observed=mutableListOf<String>()
+                    withTimeout(6000) {
+                        reader.configUpdates("orders",cache) { require(it.files.keys==files.keys) }
+                            .take(1).collect { observed.add(it.release) }
+                    }
+                    assertEquals(listOf("v1"),observed)
+                    assertEquals(initial.copy(cached=true),cache.load())
+                    val otherHistory=SnapshotCache(path,initial.clusterId,"history2","test","orders","dev",files.keys)
+                    assertFails { otherHistory.load() }
                     assertFalse(writer.publish("orders", null, "v2", files))
                     assertFalse(writer.publish("orders", "v1", "v1", files))
                     val key = "/koris/v1/data/test/config/orders/current".encoded()
@@ -60,6 +84,19 @@ class KorisTest {
                     val rev = snap.getValue("header").jsonObject.getValue("revision").jsonPrimitive.long
                     assertTrue(writer.publish("orders", "v1", "v2", mapOf("orders.conf" to "limit = 9")))
                     assertEquals("v2", source.currentRelease())
+                    val active=reader.configSnapshot("orders")
+                    cache.store(active)
+                    assertFails { cache.store(initial) }
+                    assertFails { cache.store(active.copy(release="other")) }
+                    assertEquals(active.copy(cached=true),cache.load())
+                    assertFails { cache.resetHistory("history2", initial) { _, _ -> error("denied") } }
+                    assertEquals(active.copy(cached=true), cache.load())
+                    val reset = cache.resetHistory("history2", initial) { old, baseline ->
+                        require(old.revision == active.revision && baseline == initial)
+                    }
+                    assertEquals(initial.copy(cached=true), reset.load())
+                    assertFails { cache.store(active) }
+                    println("KORIS_CACHE_OK")
                     fun watchBody(start: Long) = buildJsonObject {
                         putJsonObject("create_request") {
                             put("key", key)
