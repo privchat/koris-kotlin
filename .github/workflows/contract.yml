@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           repository: privchat/Koris
-          ref: 8527b14a993feb454ef559cafc8a3e3fbeed135e
+          ref: b4c5cd364c93ccdf43935a4380075ea288a56262
           path: build/koris
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
@@ -70,3 +70,7 @@ jobs:
         run: |
           python3 -Bu tools/koris-interop.py build/koris/target/debug/koris \
             build/bin/linuxX64/debugTest/test.kexe --rolling
+      - name: Confirm planned handoff, drain and TLS rotation
+        run: |
+          python3 -Bu tools/koris-interop.py build/koris/target/debug/koris \
+            build/bin/linuxX64/debugTest/test.kexe --rolling --planned

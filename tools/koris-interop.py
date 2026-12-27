@@ -235,7 +235,7 @@ def run(server, test, directory):
                 raise
 
 
-def roll(test, directory, ports, processes, start):
+def roll(test, directory, ports, processes, start, handoff):
     leaves, roots = certificates(directory, "127.0.0.1", True)
     pins = [pin(directory, leaf + ".pem") for leaf in leaves]
     ca = [Path(directory, root + ".pem").read_text() for root in roots]
@@ -290,6 +290,8 @@ def roll(test, directory, ports, processes, start):
     print("KORIS_SAN_OK")
     for victim in [i for i in nodes if i != first] + [first]:
         old = leader(nodes)
+        log = Path(directory, f"node{victim}.log")
+        offset = log.stat().st_size
         # A single writer keeps probing while the target stops and rejoins.
         # Each attempt uses a fresh value, including after an ambiguous result.
         survivors = [i for i in nodes if i != victim]
@@ -297,7 +299,9 @@ def roll(test, directory, ports, processes, start):
         attempts, confirmed = [], []
 
         def traffic():
-            target = old
+            # Only a caller informed of the maintenance plan can exclude the
+            # departing leader up front. Discovery time counts toward recovery.
+            target = leader(survivors) if handoff == "--planned" and old == victim else old
             while not finished.is_set():
                 before = time.monotonic()
                 try:
@@ -323,6 +327,16 @@ def roll(test, directory, ports, processes, start):
                     raise RuntimeError("unclean shutdown")
                 if not recovered.wait(35):
                     raise TimeoutError("no confirmed write")
+                if handoff:
+                    output = re.sub(rb"\x1b\[[0-9;]*m", b"", log.read_bytes()[offset:])
+                    if (b"client requests drained" not in output or
+                            b"applied state is durable; stopped" not in output or
+                            b"session drain incomplete" in output):
+                        raise RuntimeError("incomplete planned shutdown")
+                    if old == victim:
+                        match = re.search(rb"planned leader handoff confirmed.*target=(\d+)", output)
+                        if not match or probe(leader(survivors))[0] != match[1].decode():
+                            raise RuntimeError("unconfirmed leader handoff")
                 start(victim, True, "next")
                 ready(processes[victim], ports[victim+6])
                 probe(victim, "status", (1,))
@@ -342,7 +356,7 @@ def roll(test, directory, ports, processes, start):
     print("KORIS_ROLLING_OK")
 
 
-def cluster(server, test, directory, rolling=False):
+def cluster(server, test, directory, rolling=False, handoff=False):
     reserved = ports(9)
     nodes = list(range(3))
     peer = [f"http://127.0.0.1:{p}" for p in reserved[3:6]]
@@ -355,11 +369,14 @@ def cluster(server, test, directory, rolling=False):
                 "--listen-metrics-url", f"127.0.0.1:{reserved[i+6]}",
                 "--listen-peer-urls", peer[i], "--initial-advertise-peer-urls", peer[i],
                 "--initial-cluster", group, "--initial-cluster-state", "existing" if existing else "new"]
+        if handoff:
+            args += ["--handoff-on-term"]
         if rolling:
             args += ["--cert-file", leaf + ".pem", "--key-file",
                      ("server" if leaf == "wrong" else leaf) + ".key"]
         with Path(directory, f"node{i}.log").open("ab") as log:
-            processes[i] = subprocess.Popen(args, cwd=directory, stdout=log, stderr=subprocess.STDOUT)
+            processes[i] = subprocess.Popen(args, cwd=directory, stdout=log, stderr=subprocess.STDOUT,
+                                             env=dict(os.environ, RUST_LOG="info") if handoff else None)
 
     def invoke(i, mode):
         env = dict(os.environ, KORIS_PORT=str(reserved[i]), KORIS_DISPOSABLE="1",
@@ -384,7 +401,7 @@ def cluster(server, test, directory, rolling=False):
 
     try:
         if rolling:
-            return roll(test, directory, reserved, processes, start)
+            return roll(test, directory, reserved, processes, start, handoff)
         for i in nodes:
             start(i)
         for i in nodes:
@@ -519,8 +536,8 @@ def soak(server, test, directory, seconds):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as work:
-        if sys.argv[3:] == ["--rolling"]:
-            cluster(*(Path(arg).resolve(strict=True) for arg in sys.argv[1:3]), work, rolling=True)
+        if sys.argv[3:] in (["--rolling"], ["--rolling", "--handoff"], ["--rolling", "--planned"]):
+            cluster(*(Path(arg).resolve(strict=True) for arg in sys.argv[1:3]), work, rolling=True, handoff=sys.argv[4] if len(sys.argv) == 5 else None)
             sys.exit(0)
         if len(sys.argv) == 5 and sys.argv[3] == "--soak":
             soak(*(Path(arg).resolve(strict=True) for arg in sys.argv[1:3]), work, int(sys.argv[4]))
