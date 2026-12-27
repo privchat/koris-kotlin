@@ -288,6 +288,70 @@ def roll(test, directory, ports, processes, start, handoff):
     first = leader(nodes)
     probe(first, "write", (0,))
     print("KORIS_SAN_OK")
+    if handoff == "--maintenance":
+        seconds = int(os.getenv("KORIS_TRAFFIC_SECONDS", "0"))
+        if not 0 <= seconds <= 60:
+            raise ValueError("KORIS_TRAFFIC_SECONDS must be 0..60")
+        for crash in (False, True):
+            victim = leader(nodes)
+            env = dict(os.environ, KORIS_PORT=str(ports[0]), KORIS_DISPOSABLE="1",
+                       KORIS_MODE="traffic", KORIS_STAGE=secrets.token_hex(8),
+                       KORIS_PEERS=",".join(str(p) for p in ports[:3]),
+                       KORIS_CA="".join(ca), KORIS_PINS=",".join(pins))
+            path = Path(directory, "traffic.log")
+            with path.open("w") as log:
+                writer = subprocess.Popen([test], cwd=directory, env=env, stdout=log, stderr=subprocess.STDOUT)
+                try:
+                    deadline = time.monotonic() + 30 + seconds
+                    while "TRAFFIC_READY" not in path.read_text():
+                        if writer.poll() is not None or time.monotonic() > deadline:
+                            raise RuntimeError(path.read_text()[:1800])
+                        time.sleep(.025)
+                    if crash:
+                        processes[victim].kill()
+                        processes[victim].wait(timeout=10)
+                    else:
+                        stop(victim)
+                    result = writer.wait(timeout=65 + seconds * 8)
+                    data = path.read_text()
+                    expected = "Disconnected" if crash else "Draining"
+                    if result or "TRAFFIC_EXIT " + expected not in data or "TRAFFIC_OK" not in data:
+                        raise RuntimeError(data[:2100])
+                    print(*[s for s in data.splitlines() if s.startswith("TRAFFIC_")], sep="\n")
+                finally:
+                    if writer.poll() is None:
+                        writer.kill()
+                        writer.wait()
+            start(victim, True, "next")
+            ready(processes[victim], ports[victim+6])
+            probe(victim, "status", (1,))
+            probe(leader(nodes), "write")
+
+        # Freeze only our two disposable followers. No voting majority is available.
+        import signal
+        victim = leader(nodes)
+        others = [i for i in nodes if i != victim]
+        path = Path(directory, f"node{victim}.log")
+        offset = path.stat().st_size
+        begin = time.monotonic()
+        try:
+            for i in others:
+                processes[i].send_signal(signal.SIGSTOP)
+            stop(victim)
+        finally:
+            for i in others:
+                processes[i].send_signal(signal.SIGCONT)
+        output = path.read_bytes()[offset:]
+        if (b"planned leader handoff confirmed" in output or b"applied state is durable; stopped" not in output
+                or not (b"handoff failed" in output or b"handoff deadline exceeded" in output)):
+            raise RuntimeError("missing bounded transfer failure")
+        print(f"NO_QUORUM_STOP_OK elapsed={time.monotonic()-begin:.3f}s")
+        start(victim, True, "next")
+        ready(processes[victim], ports[victim+6])
+        probe(leader(nodes), "write")
+        print("KORIS_MAINTENANCE_OK")
+        return
+
     for victim in [i for i in nodes if i != first] + [first]:
         old = leader(nodes)
         log = Path(directory, f"node{victim}.log")
@@ -361,6 +425,7 @@ def cluster(server, test, directory, rolling=False, handoff=False):
     nodes = list(range(3))
     peer = [f"http://127.0.0.1:{p}" for p in reserved[3:6]]
     group = ",".join(f"n{i}={peer[i]}" for i in nodes)
+    cluster_token = secrets.token_hex(16)
     processes = {}
 
     def start(i, existing=False, leaf="server"):
@@ -369,6 +434,8 @@ def cluster(server, test, directory, rolling=False, handoff=False):
                 "--listen-metrics-url", f"127.0.0.1:{reserved[i+6]}",
                 "--listen-peer-urls", peer[i], "--initial-advertise-peer-urls", peer[i],
                 "--initial-cluster", group, "--initial-cluster-state", "existing" if existing else "new"]
+        if handoff == "--maintenance":
+            args += ["--initial-cluster-token", cluster_token]
         if handoff:
             args += ["--handoff-on-term"]
         if rolling:
@@ -536,7 +603,7 @@ def soak(server, test, directory, seconds):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as work:
-        if sys.argv[3:] in (["--rolling"], ["--rolling", "--handoff"], ["--rolling", "--planned"]):
+        if sys.argv[3:] in (["--rolling"], ["--rolling", "--handoff"], ["--rolling", "--planned"], ["--rolling", "--maintenance"]):
             cluster(*(Path(arg).resolve(strict=True) for arg in sys.argv[1:3]), work, rolling=True, handoff=sys.argv[4] if len(sys.argv) == 5 else None)
             sys.exit(0)
         if len(sys.argv) == 5 and sys.argv[3] == "--soak":

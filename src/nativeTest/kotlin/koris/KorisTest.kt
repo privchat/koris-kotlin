@@ -24,6 +24,12 @@ class KorisTest {
         if (getEnv("KORIS_DISPOSABLE") != "1") return@runBlocking
         val port = getEnv("KORIS_PORT")?.toInt() ?: return@runBlocking
         getEnv("KORIS_MODE")?.let { mode ->
+            if (mode == "traffic") {
+                val seconds = getEnv("KORIS_TRAFFIC_SECONDS")?.toInt() ?: 0
+                require(seconds in 0..60)
+                withTimeout(60000L + seconds * 8000L) { maintenanceTraffic(seconds) }
+                return@runBlocking
+            }
             if (mode == "lost") {
                 withKoris("fault", port) { client ->
                     val failure = runCatching { client.put("kotlin", "once") }.exceptionOrNull()
@@ -590,4 +596,95 @@ private suspend fun soakClient(port: Int, namespace: String): Int {
     }
     println("KORIS_WORKER_OK $namespace rounds=$rounds batches=$batches elapsed=${start.elapsedNow()}")
     return batches
+}
+
+/** No victim address or stop schedule is passed to these clients. */
+private suspend fun maintenanceTraffic(seconds: Int) {
+    val ports = requireNotNull(getEnv("KORIS_PEERS")).split(',').map { it.toInt() }
+    val ca = requireNotNull(getEnv("KORIS_CA")).encodeToByteArray()
+    val pins = SpkiPins(requireNotNull(getEnv("KORIS_PINS")).split(','))
+    val run = requireNotNull(getEnv("KORIS_STAGE"))
+    suspend fun connect(index: Int, members: List<KorisMember>) {
+        if (index < ports.size) {
+            withKorisTls("traffic", "127.0.0.1", ports[index], ca, pins) {
+                connect(index + 1, members + it.monitorMaintenance())
+            }
+            return
+        }
+        assertFailsWith<IllegalArgumentException> { KorisRoutes(members + members.first()) }
+        val first = members.first()
+        val other = KorisMember(first.client, first.clusterId xor 1uL, first.memberId, first.state)
+        assertFailsWith<IllegalArgumentException> { KorisRoutes(members.drop(1) + other) }
+        val routes = KorisRoutes(members)
+        val initial = requireNotNull(routes.leader())
+        val old = members.single { it.client === initial }
+        val before = IntArray(4)
+        val after = IntArray(4)
+        val unknown = mutableListOf<String>()
+        var readFailures = 0
+        val acknowledged = mutableListOf<String>()
+        val start = kotlin.time.TimeSource.Monotonic.markNow()
+        var last = 0L
+        var gap = 0L
+        var resumedAt = Long.MAX_VALUE
+        coroutineScope {
+            val writers = List(4) { worker ->
+                launch {
+                    var seq = 0
+                    var target = initial
+                    while (isActive && (after[worker] < 40 ||
+                            start.elapsedNow().inWholeMilliseconds - resumedAt < seconds * 1000L)) {
+                        delay(if (seconds > 0) 100L else 20L)
+                        if (target === initial && old.state.value != MemberState.Ready) {
+                            target = routes.awaitLeader(15000)
+                        }
+                        val node = target
+                        val key = "$run-$worker-${seq++}"
+                        var committed = false
+                        try {
+                            node.put(key, key)
+                            committed = true
+                            acknowledged.add(key)
+                            if (node === initial && old.state.value != MemberState.Ready) {
+                                target = routes.awaitLeader(15000)
+                            }
+                            assertEquals(key, target.get(key))
+                            val now = start.elapsedNow().inWholeMilliseconds
+                            if (last > 0) gap = maxOf(gap, now - last)
+                            last = now
+                            if (node === initial) {
+                                before[worker]++
+                            } else {
+                                resumedAt = minOf(resumedAt, now)
+                                after[worker]++
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            if (node !== initial || (e is KorisException && e.code !in listOf(4, 14))) throw e
+                            if (committed) readFailures++ else unknown.add(key)
+                            target = routes.awaitLeader(15000)
+                        }
+                    }
+                }
+            }
+            while (before.any { it < 40 } || start.elapsedNow().inWholeSeconds < seconds) delay(5)
+            println("TRAFFIC_READY")
+            val exit = old.state.first { it != MemberState.Ready }
+            println("TRAFFIC_EXIT $exit")
+            assertEquals(14, assertFailsWith<KorisException> { initial.get("removed") }.code)
+            writers.joinAll()
+        }
+        val isolated = KorisRoutes(listOf(old))
+        assertNull(isolated.leader())
+        assertEquals(14, assertFailsWith<KorisException> { isolated.awaitLeader() }.code)
+        val next = requireNotNull(routes.leader())
+        assertTrue(next !== initial)
+        for (key in acknowledged) assertEquals(key, next.get(key))
+        var found = 0
+        for (key in unknown) next.get(key)?.let { assertEquals(key, it); found++ }
+        println("TRAFFIC_OK pre=${before.sum()} post=${after.sum()} unknown=${unknown.size} found=$found " +
+            "readFailed=$readFailures verified=${acknowledged.size} gapMs=$gap trafficMs=$last")
+    }
+    connect(0, emptyList())
 }

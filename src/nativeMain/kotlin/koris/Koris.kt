@@ -2,6 +2,8 @@ package koris
 
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
@@ -145,6 +147,36 @@ private suspend fun <T> session(
 internal class Link(private val scope: CoroutineScope, private val transport: ClientTransport, private val token: String?) {
     private val lock = Mutex()
     private var current: Connection? = null
+    private val memberState = MutableStateFlow(MemberState.Ready)
+    private var monitored: Connection? = null
+
+    private fun disconnected(socket: Connection) {
+        if (socket === current) current = null
+        if (socket === monitored) memberState.compareAndSet(MemberState.Ready, MemberState.Disconnected)
+    }
+
+    suspend fun monitor(client: KorisClient): KorisMember {
+        val socket = open()
+        val cluster = lock.withLock {
+            check(current === socket && monitored == null) { "Expected a fresh connection" }
+            monitored = socket
+            checkNotNull(clusterId)
+        }
+        try {
+            val status = client.call("maintenance.status", buildJsonObject { put("progress_notify", true) }, socket)
+            if (status["progress_notify"]?.jsonPrimitive?.booleanOrNull != true) throw KorisException(12)
+            val id = status.getValue("header").jsonObject.getValue("member_id").jsonPrimitive.content.toULong()
+            require(id != 0uL)
+            return KorisMember(client, cluster, id, memberState.asStateFlow())
+        } catch (failure: Throwable) {
+            memberState.compareAndSet(MemberState.Ready, MemberState.Disconnected)
+            throw failure
+        }
+    }
+
+    private fun checkAdmission() {
+        if (memberState.value != MemberState.Ready) throw KorisException(14)
+    }
     private var closed = false
     private var sequence = 0L
     private var clusterId: ULong? = null
@@ -152,6 +184,7 @@ internal class Link(private val scope: CoroutineScope, private val transport: Cl
 
     suspend fun open(): Connection = lock.withLock {
         check(!closed)
+        checkAdmission()
         current ?: withContext(scope.coroutineContext.minusKey(Job)) {
             withTimeoutOrNull(5000) {
                 val socket = Transport.connect(scope, transport)
@@ -162,6 +195,16 @@ internal class Link(private val scope: CoroutineScope, private val transport: Cl
                 socket.launch {
                     try {
                         socket.events().collect { message ->
+                            if (message.bizType == BizType.Status.code) {
+                                val notice = Binary.reply(message.payload)
+                                require(notice == buildJsonObject { putJsonArray("errors") { add("DRAINING") } })
+                                lock.withLock {
+                                    if (current === socket && monitored === socket) {
+                                        memberState.compareAndSet(MemberState.Ready, MemberState.Draining)
+                                    }
+                                }
+                                return@collect
+                            }
                             if (message.bizType != BizType.WatchPush.code) return@collect
                             val event = Binary.push(message.payload)
                             val id = event.getValue("id").jsonPrimitive.longOrNull ?: return@collect
@@ -179,7 +222,7 @@ internal class Link(private val scope: CoroutineScope, private val transport: Cl
                     } finally {
                         withContext(NonCancellable) {
                             lock.withLock {
-                                if (socket === current) current = null
+                                disconnected(socket)
                                 feeds.values.filter { it.first === socket }.forEach { it.second.close(KorisException(14)) }
                             }
                         }
@@ -204,13 +247,14 @@ internal class Link(private val scope: CoroutineScope, private val transport: Cl
     }
 
     suspend fun request(op: BizType, bytes: ByteArray, socket: Connection): ByteArray {
+        checkAdmission()
         try {
             return socket.request(bytes, bizType = op.code, timeoutMillis = 6000)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (failure: Exception) {
             withContext(NonCancellable) {
-                lock.withLock { if (socket === current) current = null }
+                lock.withLock { disconnected(socket) }
                 socket.close()
             }
             throw failure
@@ -236,7 +280,7 @@ internal class Link(private val scope: CoroutineScope, private val transport: Cl
     suspend fun close() {
         val socket = lock.withLock {
             closed = true
-            current.also { current = null }
+            current.also { if (it != null) disconnected(it) }
         }
         socket?.close()
     }

@@ -48,3 +48,15 @@ withKorisTls("staging", host, 2379, rootsPem, pins, token) { client ->
 ```
 
 Distribute both roots and pins before changing certificates. After verifying every endpoint on fresh connections, remove the old root and pin. Restore both before rolling back.
+
+### Planned maintenance
+
+For nodes started with `--handoff-on-term`, enrol open clients from the same cluster and namespace once, before starting work.
+
+```kotlin
+val routes = KorisRoutes(clients.map { it.monitorMaintenance() })
+val leader = routes.awaitLeader(timeoutMillis = 6000)
+leader.put("policy", value)
+```
+
+Use each member's `state` to observe withdrawal. Select a surviving leader for new work. Discovery has a deadline and never resends a write. If the connection failed after sending a write, reconcile its key or revision first. Open a fresh client and rebuild the route set after the member rejoins. Watch subscriptions and leases require their own recovery.

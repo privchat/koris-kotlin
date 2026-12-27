@@ -17,19 +17,19 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           repository: privchat/Koris
-          ref: b4c5cd364c93ccdf43935a4380075ea288a56262
+          ref: e5f94c5902c8304ebe488eebfa191df067e0eed7
           path: build/koris
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
         with:
           repository: privchat/koris-protocol
-          ref: 9c4ce3bec01098330c7ca7981bcf4e089207705d
+          ref: d72a11a206a3e88e06044d251d6183846c3813fd
           path: build/koris-protocol
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
         with:
           repository: privchat/koris-client
-          ref: 14ea7fba54e151903d5d74f96b01658277b467c2
+          ref: d20d976f4791447e82deeae9a23f2085c952c8aa
           path: build/koris-client
           persist-credentials: false
       - uses: actions/setup-java@v6.3.0
@@ -74,3 +74,10 @@ jobs:
         run: |
           python3 -Bu tools/koris-interop.py build/koris/target/debug/koris \
             build/bin/linuxX64/debugTest/test.kexe --rolling --planned
+      - name: Verify maintenance notifications, concurrent writes, sudden disconnect and lost quorum
+        timeout-minutes: 15
+        env:
+          KORIS_TRAFFIC_SECONDS: '30'
+        run: |
+          python3 -Bu tools/koris-interop.py build/koris/target/debug/koris \
+            build/bin/linuxX64/debugTest/test.kexe --rolling --maintenance
