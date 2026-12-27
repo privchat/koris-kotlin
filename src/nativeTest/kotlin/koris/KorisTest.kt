@@ -210,7 +210,7 @@ private suspend fun verifyAuth(admin: KorisClient, port: Int) {
 }
 
 private suspend fun exercise(mode: String, port: Int) {
-    if (mode == "tls") {
+    if (mode == "tls" || mode == "rotation") {
         val host = requireNotNull(getEnv("KORIS_HOST"))
         val roots = requireNotNull(getEnv("KORIS_CA")).encodeToByteArray()
         val wrong = requireNotNull(getEnv("KORIS_WRONG_CA")).encodeToByteArray()
@@ -231,6 +231,24 @@ private suspend fun exercise(mode: String, port: Int) {
                 assertEquals(7, denied.code)
             }
             val source = client.config("orders")
+            if (mode == "rotation") {
+                assertEquals("v4", source.currentRelease())
+                assertEquals("limit = 18", source.readRelease("v4")["orders.conf"])
+                val stage = requireNotNull(getEnv("KORIS_STAGE"))
+                assertTrue(client.get("rotation") != stage)
+                withTimeout(5000) {
+                    client.watch("rotation").onEach {
+                        if (client.get("rotation") != stage) client.put("rotation", stage)
+                    }.take(2).collect()
+                }
+                assertEquals(stage, client.get("rotation"))
+                val lease = client.registerSession("rotation", "node", "127.0.0.1", 9)
+                assertEquals(1, client.addresses("rotation").size)
+                client.revoke(lease.leaseId)
+                assertTrue(client.addresses("rotation").isEmpty())
+                println("KORIS_ROTATION_OK")
+                return@withKorisTls
+            }
             assertEquals("v3", source.currentRelease())
             assertTrue(client.publish("orders", "v3", "v4", mapOf("orders.conf" to "limit = 18")))
             assertEquals("v4", source.currentRelease())

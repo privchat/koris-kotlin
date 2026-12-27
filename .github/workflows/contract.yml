@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           repository: privchat/Koris
-          ref: 240af1d6101263dd1eefb7309c88a191c10086f2
+          ref: 01484e648bb77277463efe472c2a60ff5429e1db
           path: build/koris
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
@@ -29,7 +29,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           repository: privchat/koris-client
-          ref: 74bab279fac89bad409c7a9172eb09c59679dc86
+          ref: 14ea7fba54e151903d5d74f96b01658277b467c2
           path: build/koris-client
           persist-credentials: false
       - uses: actions/setup-java@v6.3.0
@@ -56,6 +56,7 @@ jobs:
           ./gradlew --no-daemon checkSdkDependencies linkDebugTestLinuxX64 compileKotlinLinuxArm64
       - name: Validate encrypted access, recovery and three-node failover
         run: |
+          export KORIS_ROTATION=1
           export KORIS_RUST_INTEROP="$PWD/build/koris-client/target/debug/examples/interop"
           export KORIS_TLS_HOST="$(hostname -I | awk '{print $1}')"
           test -n "$KORIS_TLS_HOST"

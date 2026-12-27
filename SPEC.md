@@ -59,3 +59,5 @@ configSnapshot(service) 在活动指针的版本读取不可变发布文档。co
 在独立回环实例运行 `python3 tools/sdk-contract.py <koris> <Rust interop> <Native test.kexe>`。使用同一组键与命名空间边界值读写，丢失 Put 应答后必须报告失败，重连读取该键仅有一个版本。测试使用同批源码构建的三份产物。
 
 CA 轮换按旧根、新旧双根、新根三个阶段执行。每个阶段都强制重连，检查主机名、认证、配置快照、Watch 恢复与租约。双根期切换服务端证书，撤旧后确认旧证书和错误主机名被拒绝。不得回退明文。Rust 的 SPKI 轮换独立验收，不能替代 Kotlin CA 验收。完整标准见 Koris SPEC 的 P0-2。
+
+设置 `KORIS_ROTATION=1` 和 `KORIS_RUST_INTEROP`（支持 KORIS_PIN_OK 的 Rust interop 绝对路径），运行 `python3 -Bu tools/koris-interop.py <koris> <test.kexe>`。默认回环，另用 `KORIS_TLS_HOST` 指定本机非回环 IP。按 Koris SPEC P0-2 的九个阶段检查，缺少 Rust pin 验收标记直接失败。Kotlin 使用 PEM 双根，不提供 SPKI 入口。撤旧后回滚先恢复双根，再切回旧证书。重新认证后读取 v4 内容、重建订阅、验证变更和租约清理。每阶段均检查相反单根拒绝，禁止把旧连接存活当成换证成功。

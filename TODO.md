@@ -21,7 +21,8 @@
 
 - [x] 对齐 Rust 端 1 MiB 二进制载荷边界和结构化错误。Kotlin 已在响应与推送解码前检查长度。
 - [x] 以 /koris/v1/data/test/kv/from-rust 和 from-kotlin 为共享向量，实测 Kotlin 写 Rust 读及反向读写，覆盖缺失与空值。保留现有原始 KV 和命名空间分工。
-- [ ] 在底层 transport 具备能力后验证 CA 和 SPKI 轮换；未对齐前按各自已支持的远程信任策略部署。
+- [x] macOS ARM64 实机单节点重启换证。回环与非回环各 9 阶段全部通过。Kotlin CA、Rust CA 和 Rust 多 SPKI pin 验证双信任、撤旧、撤旧前后回滚和最终收敛，复查 Watch、租约和配置。三节点故障切换另测通过。
+- [ ] 多节点逐台滚动换证、在途请求失败率与恢复时间。Kotlin SPKI 入口、Kotlin 错误 SAN 独立负例未覆盖。
 
 ## KP-01～10 二进制迁移
 

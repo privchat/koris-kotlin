@@ -2,6 +2,8 @@
 """Start koris, run the Native contract, restart on the same data and verify clean recovery."""
 from contextlib import ExitStack
 import os
+import base64
+import hashlib
 import ipaddress
 import json
 import re
@@ -51,15 +53,14 @@ def check_client_boundary(server):
                 raise RuntimeError(f"client boundary failed for {flag}")
 
 
+def pin(directory, name):
+    pem = subprocess.check_output(["openssl", "x509", "-in", name, "-pubkey", "-noout"], cwd=directory)
+    der = subprocess.check_output(["openssl", "pkey", "-pubin", "-outform", "DER"], input=pem)
+    return base64.b64encode(hashlib.sha256(der).digest()).decode()
+
+
 def verify_admin(server, directory, host, client, admin, password):
     """Exercise the real diagnostic CLI and the private HTTP allowlist."""
-    import base64
-    import hashlib
-
-    def pin(name):
-        pem = subprocess.check_output(["openssl", "x509", "-in", name, "-pubkey", "-noout"], cwd=directory)
-        der = subprocess.check_output(["openssl", "pkey", "-pubin", "-outform", "DER"], input=pem)
-        return base64.b64encode(hashlib.sha256(der).digest()).decode()
 
     def ctl(*args, cert="server.pem", token=None, ok=True):
         env = dict(os.environ)
@@ -69,7 +70,7 @@ def verify_admin(server, directory, host, client, admin, password):
         if token:
             env["KORIS_TOKEN"] = token
         p = subprocess.run([server.with_name("korisctl"), "--addr", f"{host}:{client}",
-                            "--pin", pin(cert), *args], env=env, cwd=directory, timeout=12,
+                            "--pin", pin(directory, cert), *args], env=env, cwd=directory, timeout=12,
                            capture_output=True, text=True)
         if (p.returncode == 0) != ok:
             raise RuntimeError(f"korisctl {args[0]} returned {p.returncode}: {p.stderr[:150]}")
@@ -125,12 +126,27 @@ def run(server, test, directory):
                        cwd=directory, check=True, stderr=subprocess.PIPE)
     Path(directory, "extensions").write_text(
         f"subjectAltName=IP:{host}\nbasicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n")
-    subprocess.run(["openssl", "req", "-new", "-nodes", "-newkey", "rsa:2048", "-subj", "/CN=koris.test",
-                    "-keyout", "server.key", "-out", "server.csr"], cwd=directory, check=True, stderr=subprocess.PIPE)
-    subprocess.run(["openssl", "x509", "-req", "-in", "server.csr", "-CA", "root.pem", "-CAkey", "root.key",
-                    "-CAcreateserial", "-days", "1", "-extfile", "extensions", "-out", "server.pem"],
-                   cwd=directory, check=True, stderr=subprocess.PIPE)
-    for phase in ("live", "restart", "tls"):
+    rotate = os.getenv("KORIS_ROTATION") == "1"
+    if rotate and not os.getenv("KORIS_RUST_INTEROP"):
+        raise RuntimeError("rotation requires Rust interop")
+    leaves = ["server", "next"] if rotate else ["server"]
+    roots = ["root", "other"]
+    for leaf, root in zip(leaves, roots):
+        subprocess.run(["openssl", "req", "-new", "-nodes", "-newkey", "rsa:2048", "-subj", "/CN=koris.test",
+                        "-keyout", leaf + ".key", "-out", leaf + ".csr"], cwd=directory, check=True, stderr=subprocess.PIPE)
+        subprocess.run(["openssl", "x509", "-req", "-in", leaf + ".csr", "-CA", root + ".pem", "-CAkey", root + ".key",
+                        "-CAcreateserial", "-days", "1", "-extfile", "extensions", "-out", leaf + ".pem"],
+                       cwd=directory, check=True, stderr=subprocess.PIPE)
+    stages = [("live", 0, []), ("restart", 0, []), ("tls", 0, [0])]
+    if rotate:
+        stages += [
+            ("overlap", 0, [1, 0]), ("switch", 1, [0, 1]),
+            ("rollback", 0, [0, 1]), ("reswitch", 1, [1, 0]),
+            ("retire", 1, [1]), ("restore-trust", 1, [0, 1]),
+            ("restore-old", 0, [1, 0]), ("final", 1, [1]),
+        ]
+    for phase, active, trust in stages:
+        started = time.monotonic()
         restart = phase != "live"
         args = [
             server, "--data-dir", directory + "/db", "--client-addr", f"127.0.0.1:{client}",
@@ -138,10 +154,10 @@ def run(server, test, directory):
             "--initial-advertise-peer-urls", url, "--initial-cluster", f"default={url}",
             "--initial-cluster-state", "existing" if restart else "new",
         ]
-        if phase == "tls":
+        if trust:
             args[4] = f"{host}:{client}"
             args += ["--admin-addr", f"127.0.0.1:{admin}"]
-            args += ["--cert-file", "server.pem", "--key-file", "server.key"]
+            args += ["--cert-file", leaves[active] + ".pem", "--key-file", leaves[active] + ".key"]
         with tempfile.TemporaryFile() as log:
             try:
                 with subprocess.Popen(args, cwd=directory, env=dict(os.environ, RUST_LOG="info"),
@@ -153,11 +169,18 @@ def run(server, test, directory):
                         env.pop("KORIS_MODE", None)
                         env["KORIS_TEST_PASSWORD"] = password
                         env["KORIS_CACHE_PATH"] = str(Path(directory, "cache.bin"))
-                        if phase == "tls":
-                            verify_admin(server, directory, host, client, admin, password)
-                            env.update(KORIS_MODE="tls", KORIS_HOST=host,
-                                       KORIS_CA=Path(directory, "root.pem").read_text(),
-                                       KORIS_WRONG_CA=Path(directory, "other.pem").read_text())
+                        if trust:
+                            if phase == "tls":
+                                verify_admin(server, directory, host, client, admin, password)
+                            ca = [Path(directory, name + ".pem").read_text() for name in roots]
+                            env.update(KORIS_MODE="tls" if phase == "tls" else "rotation",
+                                       KORIS_HOST=host, KORIS_STAGE=phase,
+                                       KORIS_CA="".join(ca[i] for i in trust),
+                                       KORIS_WRONG_CA=ca[1 - active])
+                            if rotate:
+                                pins = [pin(directory, leaf + ".pem") for leaf in leaves]
+                                env.update(KORIS_PINS=",".join(pins[i] for i in trust),
+                                           KORIS_REJECT_PIN=pins[1 - active])
                         elif restart:
                             env["KORIS_RESTART"] = "1"
                         rust = env.get("KORIS_RUST_INTEROP") if phase == "live" else None
@@ -171,11 +194,15 @@ def run(server, test, directory):
                             subprocess.run([rust, "verify"], env=env, cwd=directory, check=True, timeout=15)
                             print("KORIS_RUST_KOTLIN_OK")
                         marker = b"KORIS_RESTART_OK" if restart else b"KORIS_LIVE_OK"
-                        if phase == "tls":
-                            marker = b"KORIS_TLS_OK"
+                        if trust:
+                            marker = b"KORIS_TLS_OK" if phase == "tls" else b"KORIS_ROTATION_OK"
                             if env.get("KORIS_RUST_INTEROP"):
-                                subprocess.run([env["KORIS_RUST_INTEROP"], "tls"], env=env,
-                                               cwd=directory, check=True, timeout=25)
+                                result = subprocess.run([env["KORIS_RUST_INTEROP"], "tls"], env=env,
+                                               cwd=directory, check=True, timeout=25, stdout=subprocess.PIPE)
+                                print(result.stdout.decode())
+                                if rotate and b"KORIS_PIN_OK" not in result.stdout.splitlines():
+                                    raise RuntimeError("Rust pin contract missing")
+                                print(f"TLS stage={phase} elapsed={time.monotonic()-started:.3f}s")
                         if phase == "live" and not {b"KORIS_SESSION_PUSH_OK",b"KORIS_CACHE_OK"} <= set(run_test.stdout.splitlines()):
                             raise RuntimeError("missing session/push contract")
                         if marker not in run_test.stdout.splitlines():
