@@ -18,6 +18,32 @@ class KorisTest {
         if (getEnv("KORIS_DISPOSABLE") != "1") return@runBlocking
         val port = getEnv("KORIS_PORT")?.toInt() ?: return@runBlocking
         getEnv("KORIS_MODE")?.let { mode ->
+            if (mode == "lost") {
+                withKoris("fault", port) { client ->
+                    val failure = runCatching { client.put("kotlin", "once") }.exceptionOrNull()
+                    assertNotNull(failure)
+                    assertFalse(failure is KorisException || failure is CancellationException)
+                }
+                println("KORIS_LOST_OK")
+                return@runBlocking
+            }
+            if (mode == "paths") {
+                withKoris("paths", port) { client ->
+                    for (key in requireNotNull(getEnv("VALID_KEYS")).split('|')) {
+                        assertEquals("rust", client.get(key))
+                        client.put(key, "kotlin")
+                    }
+                    for (key in requireNotNull(getEnv("INVALID_KEYS")).split('|')) {
+                        assertFailsWith<IllegalArgumentException> { client.put(key, "invalid") }
+                        assertFailsWith<IllegalArgumentException> { withKoris(key, port) {} }
+                    }
+                    assertEquals("", client.get("blank"))
+                    assertNull(client.get("absent"))
+                    client.put("empty", "")
+                }
+                println("KORIS_PATHS_OK")
+                return@runBlocking
+            }
             if (mode == "soak") { soak(port); return@runBlocking }
             withTimeout(25000) { exercise(mode, port) }
             return@runBlocking

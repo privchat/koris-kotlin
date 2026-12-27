@@ -41,6 +41,9 @@ def run(name, retention, addresses):
             "--listen-metrics-url", f"127.0.0.1:{metrics}", "--listen-peer-urls", url,
             "--initial-advertise-peer-urls", url, "--initial-cluster", f"default={url}",
             "--auto-compaction-retention", str(retention)]
+    if retention and os.getenv("K07_RATE_WINDOW") == "1":
+        args[-2:] = ["--peak-revisions-per-sec", str(retention // 10),
+                     "--replay-window-secs", "10", "--watch-budget", str(workers * 2)]
     if name.endswith("-budget"):
         args += ["--cache-budget-bytes", str(40 << 20)]
     if name.endswith("-small"):
@@ -184,7 +187,10 @@ def run(name, retention, addresses):
                 raise RuntimeError(name + log.read().decode(errors="replace")[-1200:])
 
 
-with concurrent.futures.ThreadPoolExecutor(len(arms)) as pool:
+parallel = int(os.getenv("K07_PARALLEL_ARMS", str(len(arms))))
+if not 1 <= parallel <= len(arms):
+    raise ValueError("invalid K07_PARALLEL_ARMS")
+with concurrent.futures.ThreadPoolExecutor(parallel) as pool:
     jobs = [pool.submit(run, name, retention, ports[i*3:i*3+3])
             for i, (name, retention) in enumerate(arms.items())]
     for job in jobs:

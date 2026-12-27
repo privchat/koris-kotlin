@@ -12,7 +12,8 @@
 - [x] K-07B 热键历史容量回归，65,536 个版本压至 16 后数组容量为 16。页缓存、WAL 单变量对照已完成。
 - [x] K-07B 单节点刷盘时间戳无界增长已修复（736fc10）。六组各消除 6 MiB；[常规 Release](https://github.com/privchat/koris-kotlin/actions/runs/51841097562) 与 [分配栈诊断](https://github.com/privchat/koris-kotlin/actions/runs/51841097423)均通过。
 - [x] K-07D 静置 Watch 清零，FD 19～20，独占实例无残留租约，旧会话过期，四类 Memcheck 通过。
-- [ ] K-07 生产容量边界仍待验。按部署的峰值 revision 速率和最长回放要求设置保留窗口，长周期复核压缩后堆、FD、Watch 与重同步次数。
+- [x] P0-1 峰值与窗口联算、全局 Watch 准入及超额恢复，Linux ARM64 Release 9 组各 8 轮通过。
+- [ ] K-07 实际部署容量仍待验。按部署的峰值 revision 速率和最长回放要求设置保留窗口，长周期复核压缩后堆、FD、Watch 与重同步次数。
 
 - [x] K-07 历史与缓存并行回归，新增联合预算、两次空闲回收断言。
 
@@ -29,5 +30,8 @@
 - [x] 校对 50 个操作码、120 个字段和双向测试向量。真实 TLS 下 Rust 读取 Kotlin 发布的 v4 配置指针。
 - [x] 单键 Watch 断线恢复、慢订阅重同步、分页读取、缓存写入和显式换历史。跨节点移交和三节点切主通过本地验收。
 - [x] Linux ARM64 原生服务端和双客户端互通，Linux x64 Kotlin 程序在 QEMU 上通过互通。K-07 历史 6 组、缓存 9 组、分配栈 6 组和退出检查 4 组通过。
-- [x] CI 固定 Koris 63f808d8、koris-client e2621dca 和协议 9c4ce3be，同时验证 Rust 与 Kotlin 客户端。
+- [x] CI 固定 Koris 240af1d6、koris-client 74bab279 和协议 9c4ce3be，同时验证 Rust 与 Kotlin 客户端。
 - [x] 4 客户端 Watch 压测 15 分钟完成 31700 批。会话超时后租约归零，静置 60 秒后服务端 19 FD。详见 Koris docs/benchmarks/kp09.md。
+
+- [x] P0-2 sdk-contract.py 使用同批源码验证双端路径、空值与缺失、丢应答不重放、跨连接 Watch 名额复用。
+- [x] 协调发布后更新 CI 固定提交并接入 sdk-contract.py。
