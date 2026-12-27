@@ -74,13 +74,30 @@ suspend fun <T> withKorisTls(
     trustRootsPem: ByteArray,
     token: String? = null,
     block: suspend (KorisClient) -> T,
+): T = tlsSession(namespace, host, port, trustRootsPem, token, null, block)
+
+suspend fun <T> withKorisTls(
+    namespace: String, host: String, port: Int, trustRootsPem: ByteArray,
+    pins: SpkiPins, token: String? = null, block: suspend (KorisClient) -> T,
+): T = tlsSession(namespace, host, port, trustRootsPem, token, pins, block)
+
+private suspend fun <T> tlsSession(
+    namespace: String, host: String, port: Int, trustRootsPem: ByteArray,
+    token: String?, pins: SpkiPins?, block: suspend (KorisClient) -> T,
 ): T {
     require(host.isNotBlank() && trustRootsPem.isNotEmpty())
     val identity = peerIdentityOf(host)
     val tls = TlsContext(server = false, trustRootsPem = trustRootsPem)
     try {
         val transport = object : ClientTransport {
-            override suspend fun open() = tlsConnect(neton.io.net.connect(host, port), tls, identity)
+            override suspend fun open() = tlsConnect(neton.io.net.connect(host, port), tls, identity).also {
+                try {
+                    pins?.verify(it.peerCertificates().first())
+                } catch (failure: Throwable) {
+                    it.close()
+                    throw failure
+                }
+            }
         }
         return session(namespace, port, token, transport, block)
     } finally {

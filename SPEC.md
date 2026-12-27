@@ -60,4 +60,23 @@ configSnapshot(service) 在活动指针的版本读取不可变发布文档。co
 
 CA 轮换按旧根、新旧双根、新根三个阶段执行。每个阶段都强制重连，检查主机名、认证、配置快照、Watch 恢复与租约。双根期切换服务端证书，撤旧后确认旧证书和错误主机名被拒绝。不得回退明文。Rust 的 SPKI 轮换独立验收，不能替代 Kotlin CA 验收。完整标准见 Koris SPEC 的 P0-2。
 
-设置 `KORIS_ROTATION=1` 和 `KORIS_RUST_INTEROP`（支持 KORIS_PIN_OK 的 Rust interop 绝对路径），运行 `python3 -Bu tools/koris-interop.py <koris> <test.kexe>`。默认回环，另用 `KORIS_TLS_HOST` 指定本机非回环 IP。按 Koris SPEC P0-2 的九个阶段检查，缺少 Rust pin 验收标记直接失败。Kotlin 使用 PEM 双根，不提供 SPKI 入口。撤旧后回滚先恢复双根，再切回旧证书。重新认证后读取 v4 内容、重建订阅、验证变更和租约清理。每阶段均检查相反单根拒绝，禁止把旧连接存活当成换证成功。
+设置 `KORIS_ROTATION=1` 和 `KORIS_RUST_INTEROP`（支持 KORIS_PIN_OK 的 Rust interop 绝对路径），运行 `python3 -Bu tools/koris-interop.py <koris> <test.kexe>`。默认回环，另用 `KORIS_TLS_HOST` 指定本机非回环 IP。按 Koris SPEC P0-2 的九个阶段检查，缺少 Rust pin 验收标记直接失败。Kotlin 使用 PEM 双根，并独立检查叠加 SPKI 后的配置读取与错误 pin 拒绝。撤旧后回滚先恢复双根，再切回旧证书。重新认证后读取 v4 内容、重建订阅、验证变更和租约清理。每阶段均检查相反单根拒绝，禁止把旧连接存活当成换证成功。
+
+### 三节点客户端 TLS 滚动换证
+
+在 koris-kotlin 运行 `python3 -Bu tools/koris-interop.py <koris> <test.kexe> --rolling`。使用三个独立进程和持久化目录，测试客户端连接。Raft 节点间链路不在此测试范围内。先用同一 CSR、同一 CA 签发错误 IP SAN，要求握手返回 X509 验证码 64，再换回正确证书建立正向基线。
+
+先分发双根双 pin，依次停止两台跟随节点和一台领导节点。每次发出 SIGTERM 后持续新建 TLS 连接，向当前领导节点写入唯一值并读回。失败后重新查询存活节点的领导共识，下一探针使用新值，禁止重放未确认写入。存活节点完成读写后以新证书重启目标节点，验证新信任、拒绝旧 pin、三节点领导一致和再次读写。最后所有节点仅使用新根和新 pin 验证。
+
+macOS ARM64 回环 Debug 三轮。恢复时间从发出 SIGTERM 到存活节点首次成功写入并读回，包含进程启动、握手和查找领导的耗时。每次探针结束后等待 100 ms，失败时还需重新发现领导。探针统计不代表生产流量失败率。
+
+| 停止角色 | 恢复时间 | 全组复验完成 | 失败探针/总数 |
+| --- | --- | --- | --- |
+| 跟随节点 | 0.207～0.535 s | 1.956～2.458 s | 0/30 |
+| 领导节点 | 4.175～5.522 s | 6.574～7.599 s | 3/22 |
+
+领导节点每轮均出现一次失败。单机重启测试不承诺零中断，不用于推算业务 P99 或独占 NVMe 性能。
+
+### Kotlin SPKI 约束
+
+原有 CA 入口保持不变。传入 `SpkiPins` 后每次连接必须通过 CA 链验证、目标 SAN 匹配及叶证书 SubjectPublicKeyInfo DER 的 SHA-256 匹配。使用 OpenSSL 获取公钥结构，接受至少一个规范 Base64 编码的 32 字节摘要。集合内任一命中即可。校验失败关闭流，不发送 Koris 认证信息，不回退到仅 CA 或明文。撤旧须重建连接。

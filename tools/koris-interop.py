@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Start koris, run the Native contract, restart on the same data and verify clean recovery."""
 from contextlib import ExitStack
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 import os
 import base64
 import hashlib
@@ -113,12 +115,7 @@ def verify_admin(server, directory, host, client, admin, password):
     print("KORIS_ADMIN_OK")
 
 
-def run(server, test, directory):
-    check_client_boundary(server)
-    client, peer, metrics, admin = ports(4)
-    url = f"http://127.0.0.1:{peer}"
-    password = secrets.token_hex(20)
-    host = str(ipaddress.ip_address(os.getenv("KORIS_TLS_HOST", "127.0.0.1")))
+def certificates(directory, host, rotate):
     for name in ("root", "other"):
         subprocess.run(["openssl", "req", "-x509", "-nodes", "-newkey", "rsa:2048",
                         "-days", "1", "-subj", f"/CN=koris-{name}-ca", "-addext", "basicConstraints=critical,CA:TRUE",
@@ -126,9 +123,6 @@ def run(server, test, directory):
                        cwd=directory, check=True, stderr=subprocess.PIPE)
     Path(directory, "extensions").write_text(
         f"subjectAltName=IP:{host}\nbasicConstraints=critical,CA:FALSE\nextendedKeyUsage=serverAuth\n")
-    rotate = os.getenv("KORIS_ROTATION") == "1"
-    if rotate and not os.getenv("KORIS_RUST_INTEROP"):
-        raise RuntimeError("rotation requires Rust interop")
     leaves = ["server", "next"] if rotate else ["server"]
     roots = ["root", "other"]
     for leaf, root in zip(leaves, roots):
@@ -137,6 +131,19 @@ def run(server, test, directory):
         subprocess.run(["openssl", "x509", "-req", "-in", leaf + ".csr", "-CA", root + ".pem", "-CAkey", root + ".key",
                         "-CAcreateserial", "-days", "1", "-extfile", "extensions", "-out", leaf + ".pem"],
                        cwd=directory, check=True, stderr=subprocess.PIPE)
+    return leaves, roots
+
+
+def run(server, test, directory):
+    check_client_boundary(server)
+    client, peer, metrics, admin = ports(4)
+    url = f"http://127.0.0.1:{peer}"
+    password = secrets.token_hex(20)
+    host = str(ipaddress.ip_address(os.getenv("KORIS_TLS_HOST", "127.0.0.1")))
+    rotate = os.getenv("KORIS_ROTATION") == "1"
+    if rotate and not os.getenv("KORIS_RUST_INTEROP"):
+        raise RuntimeError("rotation requires Rust interop")
+    leaves, roots = certificates(directory, host, rotate)
     stages = [("live", 0, []), ("restart", 0, []), ("tls", 0, [0])]
     if rotate:
         stages += [
@@ -196,6 +203,8 @@ def run(server, test, directory):
                         marker = b"KORIS_RESTART_OK" if restart else b"KORIS_LIVE_OK"
                         if trust:
                             marker = b"KORIS_TLS_OK" if phase == "tls" else b"KORIS_ROTATION_OK"
+                            if rotate and b"KORIS_KOTLIN_PIN_OK" not in run_test.stdout.splitlines():
+                                raise RuntimeError("Kotlin pin contract missing")
                             if env.get("KORIS_RUST_INTEROP"):
                                 result = subprocess.run([env["KORIS_RUST_INTEROP"], "tls"], env=env,
                                                cwd=directory, check=True, timeout=25, stdout=subprocess.PIPE)
@@ -226,19 +235,129 @@ def run(server, test, directory):
                 raise
 
 
-def cluster(server, test, directory):
+def roll(test, directory, ports, processes, start):
+    leaves, roots = certificates(directory, "127.0.0.1", True)
+    pins = [pin(directory, leaf + ".pem") for leaf in leaves]
+    ca = [Path(directory, root + ".pem").read_text() for root in roots]
+    # Same CSR, issuer and key as the good leaf. Only the SAN changes.
+    ext = Path(directory, "extensions")
+    ext.write_text(ext.read_text().replace("127.0.0.1", "192.0.2.1"))
+    subprocess.run(["openssl", "x509", "-req", "-in", "server.csr", "-CA", "root.pem",
+                    "-CAkey", "root.key", "-CAcreateserial", "-days", "1", "-extfile", "extensions",
+                    "-out", "wrong.pem"], cwd=directory, check=True, stderr=subprocess.PIPE)
+
+    def probe(i, mode="status", trust=(0, 1)):
+        env = dict(os.environ, KORIS_PORT=str(ports[i]), KORIS_DISPOSABLE="1",
+                   KORIS_MODE="roll-" + mode, KORIS_STAGE=secrets.token_hex(10),
+                   KORIS_CA="".join(ca[j] for j in trust),
+                   KORIS_PINS=",".join(pins[j] for j in trust) if mode != "pin" else pins[0])
+        result = subprocess.run([test], cwd=directory, env=env, text=True, timeout=30,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if result.returncode or "KORIS_ROLL_OK" not in result.stdout or (
+                mode == "write" and "KORIS_WRITE_OK" not in result.stdout):
+            raise RuntimeError(result.stdout[-3500:])
+        if mode in ("pin", "san"):
+            return
+        return re.search(r"KORIS_NODE (\d+) (\d+)", result.stdout).groups()
+
+    def stop(i):
+        node = processes[i]
+        node.terminate()
+        if node.wait(timeout=20):
+            raise RuntimeError(f"unclean node shutdown {i}")
+
+    def leader(nodes):
+        until = time.monotonic() + 30
+        while time.monotonic() < until:
+            votes = {i: probe(i) for i in nodes}
+            for i, (member, elected) in votes.items():
+                if member == elected != "0" and all(v[1] == elected for v in votes.values()):
+                    return i
+            time.sleep(.1)
+        raise TimeoutError(votes)
+
+    nodes = [0, 1, 2]
+    for i in nodes:
+        start(i, leaf="wrong" if i == 0 else "server")
+    for i in nodes:
+        ready(processes[i], ports[i+6])
+    probe(0, "san", (0,))
+    stop(0)
+    start(0, True)
+    ready(processes[0], ports[6])
+    first = leader(nodes)
+    probe(first, "write", (0,))
+    print("KORIS_SAN_OK")
+    for victim in [i for i in nodes if i != first] + [first]:
+        old = leader(nodes)
+        # A single writer keeps probing while the target stops and rejoins.
+        # Each attempt uses a fresh value, including after an ambiguous result.
+        survivors = [i for i in nodes if i != victim]
+        finished, recovered = Event(), Event()
+        attempts, confirmed = [], []
+
+        def traffic():
+            target = old
+            while not finished.is_set():
+                before = time.monotonic()
+                try:
+                    probe(target, "write")
+                except (RuntimeError, subprocess.TimeoutExpired):
+                    attempts.append((before, time.monotonic(), False))
+                    target = leader(survivors)
+                else:
+                    attempts.append((before, time.monotonic(), True))
+                    if target in survivors:
+                        if not confirmed:
+                            confirmed.append(attempts[-1][1])
+                        recovered.set()
+                finished.wait(.1)
+
+        probe(old, "write")
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            begin = time.monotonic()
+            processes[victim].terminate()
+            worker = pool.submit(traffic)
+            try:
+                if processes[victim].wait(timeout=20):
+                    raise RuntimeError("unclean shutdown")
+                if not recovered.wait(35):
+                    raise TimeoutError("no confirmed write")
+                start(victim, True, "next")
+                ready(processes[victim], ports[victim+6])
+                probe(victim, "status", (1,))
+                probe(victim, "pin")
+                current = leader(nodes)
+            finally:
+                finished.set()
+                worker.result()
+        probe(current, "write")
+        recovery = confirmed[0] - begin
+        failures = sum(not ok for _, _, ok in attempts)
+        print(f"ROLL node={victim} leader={victim == old} recovery={recovery:.3f}s "
+              f"rejoined={time.monotonic()-begin:.3f}s failed={failures}/{len(attempts)}")
+    for i in nodes:
+        probe(i, "status", (1,))
+    probe(leader(nodes), "write", (1,))
+    print("KORIS_ROLLING_OK")
+
+
+def cluster(server, test, directory, rolling=False):
     reserved = ports(9)
     nodes = list(range(3))
     peer = [f"http://127.0.0.1:{p}" for p in reserved[3:6]]
     group = ",".join(f"n{i}={peer[i]}" for i in nodes)
     processes = {}
 
-    def start(i, existing=False):
+    def start(i, existing=False, leaf="server"):
         args = [server, "--name", f"n{i}", "--data-dir", f"n{i}",
                 "--client-addr", f"127.0.0.1:{reserved[i]}",
                 "--listen-metrics-url", f"127.0.0.1:{reserved[i+6]}",
                 "--listen-peer-urls", peer[i], "--initial-advertise-peer-urls", peer[i],
                 "--initial-cluster", group, "--initial-cluster-state", "existing" if existing else "new"]
+        if rolling:
+            args += ["--cert-file", leaf + ".pem", "--key-file",
+                     ("server" if leaf == "wrong" else leaf) + ".key"]
         with Path(directory, f"node{i}.log").open("ab") as log:
             processes[i] = subprocess.Popen(args, cwd=directory, stdout=log, stderr=subprocess.STDOUT)
 
@@ -264,6 +383,8 @@ def cluster(server, test, directory):
         raise TimeoutError(votes)
 
     try:
+        if rolling:
+            return roll(test, directory, reserved, processes, start)
         for i in nodes:
             start(i)
         for i in nodes:
@@ -398,6 +519,9 @@ def soak(server, test, directory, seconds):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as work:
+        if sys.argv[3:] == ["--rolling"]:
+            cluster(*(Path(arg).resolve(strict=True) for arg in sys.argv[1:3]), work, rolling=True)
+            sys.exit(0)
         if len(sys.argv) == 5 and sys.argv[3] == "--soak":
             soak(*(Path(arg).resolve(strict=True) for arg in sys.argv[1:3]), work, int(sys.argv[4]))
             sys.exit(0)

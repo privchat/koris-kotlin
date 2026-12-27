@@ -10,6 +10,12 @@ import kotlinx.cinterop.*
 private fun getEnv(key: String) = platform.posix.getenv(key)?.toKString()
 
 class KorisTest {
+    @Test fun invalidPins() {
+        for (pins in listOf(emptyList(), listOf(""), listOf("A".repeat(44)), listOf("!".repeat(44)))) {
+            assertFailsWith<IllegalArgumentException> { SpkiPins(pins) }
+        }
+    }
+
     @Test fun invalidNamespace() = runBlocking<Unit> {
         assertFailsWith<IllegalArgumentException> { withKoris("../prod") {} }
     }
@@ -210,6 +216,37 @@ private suspend fun verifyAuth(admin: KorisClient, port: Int) {
 }
 
 private suspend fun exercise(mode: String, port: Int) {
+    if (mode.startsWith("roll-")) {
+        val roots = requireNotNull(getEnv("KORIS_CA")).encodeToByteArray()
+        val pins = SpkiPins(requireNotNull(getEnv("KORIS_PINS")).split(','))
+        suspend fun connect() = withKorisTls("rolling", "127.0.0.1", port, roots, pins) { client ->
+            val status = client.call("maintenance.status", buildJsonObject {})
+            val member = status.getValue("header").jsonObject.getValue("member_id").jsonPrimitive.content
+            val leader = status["leader"]?.jsonPrimitive?.content ?: "0"
+            println("KORIS_NODE $member $leader")
+            if (mode == "roll-write") {
+                val value = requireNotNull(getEnv("KORIS_STAGE"))
+                assertTrue(member == leader && leader != "0")
+                client.put("probe", value)
+                assertEquals(value, client.get("probe"))
+                println("KORIS_WRITE_OK")
+            }
+        }
+        when (mode) {
+            "roll-san" -> {
+                val failure = assertFailsWith<neton.tls.TlsFailureException> { connect() }
+                assertTrue(failure.duringHandshake)
+                assertEquals(64, failure.verificationCode) // X509_V_ERR_IP_ADDRESS_MISMATCH
+            }
+            "roll-pin" -> {
+                val failure = assertFailsWith<IllegalStateException> { connect() }
+                assertEquals("Koris SPKI mismatch", failure.message)
+            }
+            else -> connect()
+        }
+        println("KORIS_ROLL_OK")
+        return
+    }
     if (mode == "tls" || mode == "rotation") {
         val host = requireNotNull(getEnv("KORIS_HOST"))
         val roots = requireNotNull(getEnv("KORIS_CA")).encodeToByteArray()
@@ -223,6 +260,17 @@ private suspend fun exercise(mode: String, port: Int) {
         val failure = assertFails { login(wrong) }
         assertFalse(failure is KorisException || failure is CancellationException)
         val token = login(roots)
+        getEnv("KORIS_PINS")?.let { pins ->
+            val denied = assertFailsWith<IllegalStateException> {
+                val wrongPins = SpkiPins(listOf(requireNotNull(getEnv("KORIS_REJECT_PIN"))))
+                withKorisTls("test", host, port, roots, wrongPins, token) { it.config("orders").currentRelease() }
+            }
+            assertEquals("Koris SPKI mismatch", denied.message)
+            withKorisTls("test", host, port, roots, SpkiPins(pins.split(',')), token) {
+                assertEquals(if (mode == "tls") "v3" else "v4", it.config("orders").currentRelease())
+                println("KORIS_KOTLIN_PIN_OK")
+            }
+        }
         withKorisTls("test", host, port, roots, token) { client ->
             if (host != "127.0.0.1" && host != "::1") {
                 val denied = assertFailsWith<KorisException> {

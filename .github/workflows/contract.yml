@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           repository: privchat/Koris
-          ref: 01484e648bb77277463efe472c2a60ff5429e1db
+          ref: 8527b14a993feb454ef559cafc8a3e3fbeed135e
           path: build/koris
           persist-credentials: false
       - uses: actions/checkout@v7.0.1
@@ -66,3 +66,7 @@ jobs:
         run: |
           python3 -Bu tools/sdk-contract.py build/koris/target/debug/koris \
             build/koris-client/target/debug/examples/interop build/bin/linuxX64/debugTest/test.kexe
+      - name: Verify IP SAN rejection and three-node TLS rotation with write probes
+        run: |
+          python3 -Bu tools/koris-interop.py build/koris/target/debug/koris \
+            build/bin/linuxX64/debugTest/test.kexe --rolling

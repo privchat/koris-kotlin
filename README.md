@@ -35,3 +35,16 @@ authenticated TLS access to a release published by Kotlin.
 Use `readSnapshot(pageSize = 128)` for a consistent KV view. For configuration,
 use `configSnapshot(service)` or collect `configUpdates(service, cache, validate)`.
 Only cache explicitly approved non-secret files in a private directory.
+
+### Optional SPKI pinning
+
+Keep CA and host verification enabled. Add leaf SPKI SHA-256 pins (standard Base64) during rotation.
+
+```kotlin
+val pins = SpkiPins(listOf(currentPin, nextPin))
+withKorisTls("staging", host, 2379, rootsPem, pins, token) { client ->
+    client.get("active-policy")
+}
+```
+
+Distribute both roots and pins before changing certificates. After verifying every endpoint on fresh connections, remove the old root and pin. Restore both before rolling back.
