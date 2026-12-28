@@ -35,6 +35,7 @@ class KorisTest {
                     val failure = runCatching { client.put("kotlin", "once") }.exceptionOrNull()
                     assertNotNull(failure)
                     assertFalse(failure is KorisException || failure is CancellationException)
+                    assertEquals(WriteFailure.OutcomeUnknown, WriteFailure.classify(failure))
                 }
                 println("KORIS_LOST_OK")
                 return@runBlocking
@@ -53,6 +54,7 @@ class KorisTest {
                     assertNull(client.get("absent"))
                     client.put("empty", "")
                 }
+                withTimeout(20000) { watchPressure(port) }
                 println("KORIS_PATHS_OK")
                 return@runBlocking
             }
@@ -687,4 +689,44 @@ private suspend fun maintenanceTraffic(seconds: Int) {
             "readFailed=$readFailures verified=${acknowledged.size} gapMs=$gap trafficMs=$last")
     }
     connect(0, emptyList())
+}
+
+
+// sdk-contract.py configures one global Watch slot. Hold it beyond one
+// lease lifetime and verify the refused session can later subscribe in place.
+private suspend fun watchPressure(port: Int) {
+    val key = "/koris/v1/data/continuity/kv/state".encoded()
+    fun request(id: Long) = buildJsonObject {
+        put("id", id)
+        put("key", key)
+        put("start_revision", 1)
+        put("coalesce_ms", 10)
+    }
+    withKoris("continuity", port) { owner ->
+        withKoris("continuity", port) { live ->
+            val handle = live.registerPortableSession("orders", "a", "127.0.0.1", 8)
+            owner.connection.feed { socket, id, _ ->
+                owner.call("watch.subscribe", request(id), socket)
+                live.connection.feed { conn, refused, _ ->
+                    val err = assertFailsWith<KorisException> {
+                        live.call("watch.subscribe", request(refused), conn)
+                    }
+                    assertEquals(WriteFailure.Capacity, err.writeFailure)
+                }
+                delay(9000)
+                assertEquals(1, owner.addresses("orders").size)
+                owner.call("watch.cancel", buildJsonObject { put("id", id) }, socket)
+            }
+            live.connection.feed { conn, id, events ->
+                live.call("watch.subscribe", request(id), conn)
+                owner.put("state", "ready")
+                assertTrue(withTimeout(3000) { events.receive() }.getValue("refresh").jsonPrimitive.boolean)
+                assertEquals("ready", live.get("state"))
+                live.call("watch.cancel", buildJsonObject { put("id", id) }, conn)
+            }
+            live.revoke(handle.leaseId)
+            assertTrue(owner.addresses("orders").isEmpty())
+        }
+    }
+    println("KORIS_WATCH_PRESSURE_OK")
 }

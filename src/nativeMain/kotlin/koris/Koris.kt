@@ -55,7 +55,26 @@ internal fun segment(value: String): String {
     return value
 }
 
-class KorisException(val code: Int) : Exception("koris error $code") {
+/** Classify one failed write. No implicit replay, including after transport loss. */
+enum class WriteFailure {
+    RejectedBeforeRaft, Capacity, OutcomeUnknown, Other;
+
+    companion object {
+        fun classify(error: Throwable): WriteFailure =
+            (error as? KorisException)?.writeFailure ?: OutcomeUnknown
+    }
+}
+
+class KorisException internal constructor(val code: Int, diagnostic: String) : Exception("koris error $code") {
+    constructor(code: Int) : this(code, "")
+    val writeFailure = when (code) {
+        8 -> when (diagnostic) {
+            "proposal queue saturated", "request capacity exhausted" -> WriteFailure.RejectedBeforeRaft
+            else -> WriteFailure.Capacity
+        }
+        4, 14 -> WriteFailure.OutcomeUnknown
+        else -> WriteFailure.Other
+    }
     val status = ErrorCode.decode(code)
 }
 

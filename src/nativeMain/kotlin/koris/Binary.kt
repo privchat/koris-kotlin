@@ -384,10 +384,9 @@ internal object Binary {
         val status = ErrorCode.decode(number(2).toInt())
         if (status != ErrorCode.Ok) {
             // Validate UTF-8 but never surface untrusted remote diagnostic text.
-            @Suppress("UNUSED_VARIABLE")
             val diagnostic = bytes(4).decodeToString(throwOnInvalidSequence = true)
             end()
-            throw KorisException(status.code)
+            throw KorisException(status.code, diagnostic)
         }
         read().jsonObject.also { end() }
     }

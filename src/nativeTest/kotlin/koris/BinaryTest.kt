@@ -4,6 +4,25 @@ import kotlin.test.*
 import kotlinx.serialization.json.*
 
 class BinaryTest {
+    @Test fun admissionRefusalIsExactAndRedacted() {
+        fun checkFailure(code: Int, text: String, expected: WriteFailure) {
+            val data = text.encodeToByteArray()
+            val failure = assertFailsWith<KorisException> {
+                Binary.reply(byteArrayOf(0, code.toByte(), 0, 0, 0, data.size.toByte()) + data)
+            }
+            assertEquals("koris error $code", failure.message)
+            assertEquals(expected, WriteFailure.classify(failure))
+        }
+        checkFailure(8, "proposal queue saturated", WriteFailure.RejectedBeforeRaft)
+        checkFailure(8, "request capacity exhausted", WriteFailure.RejectedBeforeRaft)
+        checkFailure(8, "proposal queue saturated!", WriteFailure.Capacity)
+        checkFailure(8, "response too large", WriteFailure.Capacity)
+        checkFailure(14, "proposal queue saturated", WriteFailure.OutcomeUnknown)
+        checkFailure(4, "", WriteFailure.OutcomeUnknown)
+        checkFailure(3, "", WriteFailure.Other)
+        assertEquals(WriteFailure.OutcomeUnknown, WriteFailure.classify(Exception("closed")))
+    }
+
     // Compact Put is outbound only. Check its wire layout independently of the SDK writer.
     private fun validatePut(data: ByteArray) {
         var pos = 0

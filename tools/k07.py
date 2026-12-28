@@ -108,6 +108,10 @@ def run(name, retention, addresses):
                 if pressure.is_file():
                     for kind, total in re.findall(r"^(some|full) .*total=(\d+)", pressure.read_text(), re.M):
                         data[f"{resource}_{kind}_us"] = int(total)
+            for metric in ("queue_depth", "wait_max_us", "rejected_total", "expired_total", "cancelled_total"):
+                match = re.search(rf"^koris_proposal_{metric}\s+([0-9.e+-]+)", body, re.M)
+                if match:
+                    data["proposal_" + metric] = int(float(match[1]))
             for gauge in ("wal_fsync_max", "wal_fsync_inflight", "checkpoint_max"):
                 match = re.search(rf"^fastetcd_{gauge}_seconds\s+([0-9.e+-]+)", body, re.M)
                 if match:

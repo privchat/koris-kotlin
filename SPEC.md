@@ -131,3 +131,11 @@ K-07 历史与缓存须用独立输出目录保存同名组。各组完成即检
 ### RP-13 验收记录（Linux ARM64 共享虚拟机）
 
 4 vCPU、6 GiB，Release，8 worker × 8 轮。history 组含空载对照和 5 个各 16 万次写入场景，cache 组 9 个各 9.6 万次，共 166.4 万次业务写入。两组顺序执行，组内并发，约 81 分钟。所有场景休息期 FD 相对初始值最大增量为 0，结束时 watcher 为 0。history 组 Watch 最终 trim 后 RSS 为 155212 KiB，启用压缩为 52820 KiB。该数据仅用于同组对照，不代表生产内存上限。采样记录的 WAL 同步最大值 366.183 ms，秒级阻塞另用故障注入覆盖。真实多主机与独占物理机 NVMe 待验。
+
+### RP-14 / RP-15 / K-07C
+
+单次写入异常用 `WriteFailure.classify(error)`。调用方先传播协程取消。仅错误 8 携带完整诊断 `proposal queue saturated` 或 `request capacity exhausted` 表示 RejectedBeforeRaft。其他 8 为 Capacity，含响应过大。4、14 和连接错误按 OutcomeUnknown 处理，剩余状态为 Other。只有第一类能确认本次提交前拒绝，不能推出更早的写入结果。SDK 不自动重放，异常文本不包含远端诊断。
+
+单 Watch 名额耗尽时，保留原连接和租约。释放名额后用新 ID 订阅，收到提示后读权威值。失联后仍需显式认领可移交租约，历史已压缩则重读快照。K-07 样本记录服务端公开的 proposal 深度、最大等待微秒数、拒绝、过期、取消计数。旧服务缺字段时不以零代替。
+
+本轮 macOS 与真实服务端互通通过，包括丢写应答、唯一 Watch 名额被占用 9 秒后恢复订阅、计划和异常退出共 2310 次已确认写入复核。Linux ARM64 Release 长稳 15 场景共 166.4 万次写入，等待与回收指标见 Koris SPEC 的 RP-14 / RP-15 / K-07C 验收记录。

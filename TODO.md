@@ -52,3 +52,7 @@
 
 - [x] K-07 同步采集跨进程单调时钟、Linux 压力和 WAL、checkpoint 时延，保留故障阶段。单独验证会话补探测及拥塞后新业务恢复。
 - [x] RP-13 修复版回归通过（Koris 590 通过、2 默认忽略，OpenRaft 192，协议 4，Rust SDK 7，跨 SDK 互通与故障恢复）。Linux Release 两组 15 场景完成 166.4 万次业务写入，详见 SPEC.md。
+
+- [x] RP-14 双 SDK 精确区分提交前拒绝、一般容量错误和未知结果，丢应答不重放。
+- [x] RP-15 单 Watch 名额压力下跨租约周期恢复订阅并回读。
+- [x] K-07C 采集提案指标，容量估算器位于 Koris tools/capacity.py。
