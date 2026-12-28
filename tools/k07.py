@@ -60,7 +60,8 @@ def run(name, retention, addresses):
     with tempfile.TemporaryDirectory() as tmp, (output / (name + ".jsonl")).open("w") as report, \
             tempfile.TemporaryFile() as log, subprocess.Popen(
                 args, cwd=tmp, stdout=log, stderr=subprocess.STDOUT,
-                env=dict(os.environ, K07_OBSERVE="1", TOKIO_WORKER_THREADS="2")) as node:
+                env=dict(os.environ, K07_OBSERVE="1", TOKIO_WORKER_THREADS="2",
+                         RUST_LOG="warn,koris::server::wire=debug")) as node:
         root = Path(tmp)
         proc = Path(f"/proc/{node.pid}")
         start = time.monotonic()
@@ -100,6 +101,17 @@ def run(name, retention, addresses):
                 if not match:
                     raise RuntimeError("missing gauge: " + metric)
                 data[key] = int(float(match[1]))
+            # Correlate arms without relying on their different startup times.
+            data["monotonic_ms"] = time.monotonic_ns() // 1_000_000
+            for resource in ("cpu", "io", "memory"):
+                pressure = Path("/proc/pressure", resource)
+                if pressure.is_file():
+                    for kind, total in re.findall(r"^(some|full) .*total=(\d+)", pressure.read_text(), re.M):
+                        data[f"{resource}_{kind}_us"] = int(total)
+            for gauge in ("wal_fsync_max", "wal_fsync_inflight", "checkpoint_max"):
+                match = re.search(rf"^fastetcd_{gauge}_seconds\s+([0-9.e+-]+)", body, re.M)
+                if match:
+                    data[gauge + "_ms"] = round(1000 * float(match[1]), 3)
             if sampler:
                 sampler.sample(data)
             if name.endswith("-budget"):
@@ -176,6 +188,16 @@ def run(name, retention, addresses):
                     raise RuntimeError(f"{name} compaction behind: {point}")
             if retention and not points[-1]["compact_revision"]:
                 raise RuntimeError(f"{name} compaction not observed")
+        except Exception:
+            # Do not seek the server's shared log descriptor while it is writing.
+            size = os.fstat(log.fileno()).st_size
+            tail = os.pread(log.fileno(), min(size, 65536), max(size-65536, 0))
+            for line in tail.decode(errors="replace").splitlines():
+                if any(marker in line for marker in ("closing bound session", "slow raft WAL fdatasync",
+                        "request rejected or deadline exceeded", "retrying missed session probe",
+                        "session keepalive timed out", "session marker lookup failed")):
+                    print(name, line, file=sys.stderr)
+            raise
         finally:
             node.terminate()
             try:
