@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 import urllib.request
 
 interop = runpy.run_path(str(Path(__file__).with_name("koris-interop.py")))
@@ -141,7 +142,7 @@ def run(name, retention, addresses):
                             text = out.read().decode(errors="replace")
                             marker = f"KORIS_SOAK_OK workers={workers} batches={workers*rounds*100}"
                             if child.returncode or marker not in text.splitlines():
-                                raise RuntimeError(name + text[-1800:])
+                                raise RuntimeError(name + " epoch " + str(epoch) + "\n" + text[:3000] + "\n" + text[-900:])
                         finally:
                             if child.poll() is None:
                                 child.kill()
@@ -191,7 +192,15 @@ parallel = int(os.getenv("K07_PARALLEL_ARMS", str(len(arms))))
 if not 1 <= parallel <= len(arms):
     raise ValueError("invalid K07_PARALLEL_ARMS")
 with concurrent.futures.ThreadPoolExecutor(parallel) as pool:
-    jobs = [pool.submit(run, name, retention, ports[i*3:i*3+3])
-            for i, (name, retention) in enumerate(arms.items())]
-    for job in jobs:
-        job.result()
+    jobs = {pool.submit(run, name, retention, ports[i*3:i*3+3]): name
+            for i, (name, retention) in enumerate(arms.items())}
+    failed = []
+    for job in concurrent.futures.as_completed(jobs):
+        try:
+            job.result()
+        except Exception:
+            failed.append(jobs[job])
+            print(f"K-07 arm failed: {jobs[job]}", file=sys.stderr, flush=True)
+            traceback.print_exc()
+    if failed:
+        raise RuntimeError(f"K-07 failed arms: {', '.join(sorted(failed))}")
