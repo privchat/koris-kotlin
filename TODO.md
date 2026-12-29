@@ -57,5 +57,6 @@
 - [x] RP-15 单 Watch 名额压力下跨租约周期恢复订阅并回读。
 - [x] K-07C 采集提案指标，容量估算器位于 Koris tools/capacity.py。
 - [x] Maven 本地 staging，根元数据、三端 KLIB、POM、源码和说明文档。隔离共享元数据与 OpenSSL C 绑定。
-- [ ] Maven Central 命名空间、候选版本签名及独立消费端验证。
+- [ ] Maven Central 命名空间和正式环境独立消费端验证。
 - [x] 独立 Gradle 项目仅通过本地 staging 坐标引用 KorisClient 与 SpkiPins，共享元数据和三目标编译通过，未执行发布版链接。
+- [x] REL-05 本地 0.1.0 四组产物 22 份签名独立验签，三目标独立消费编译通过。正式上传、远端解析、公钥可发现性待验。

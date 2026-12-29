@@ -58,11 +58,6 @@ tasks.register("checkSdkDependencies") {
 }
 
 // Keep the KMP root and platform artifact IDs assigned by the Kotlin plugin.
-val apiDocsJar = tasks.register<Jar>("apiDocsJar") {
-    archiveClassifier.set("javadoc")
-    from("README.md", "SPEC.md")
-}
-
 publishing {
     repositories {
         maven {
@@ -71,7 +66,13 @@ publishing {
         }
     }
     publications.withType<MavenPublication>().configureEach {
-        artifact(apiDocsJar)
+        // Each signing task owns its .asc output, including the documentation jar.
+        val publicationName = name
+        artifact(tasks.register<Jar>("${publicationName}ApiDocsJar") {
+            archiveClassifier.set("javadoc")
+            destinationDirectory.set(layout.buildDirectory.dir("api-docs/$publicationName"))
+            from("README.md", "SPEC.md")
+        })
         pom {
             name.set("Koris Kotlin")
             description.set("Kotlin/Native client for Koris configuration and service discovery.")
