@@ -139,3 +139,7 @@ K-07 历史与缓存须用独立输出目录保存同名组。各组完成即检
 单 Watch 名额耗尽时，保留原连接和租约。释放名额后用新 ID 订阅，收到提示后读权威值。失联后仍需显式认领可移交租约，历史已压缩则重读快照。K-07 样本记录服务端公开的 proposal 深度、最大等待微秒数、拒绝、过期、取消计数。旧服务缺字段时不以零代替。
 
 本轮 macOS 与真实服务端互通通过，包括丢写应答、唯一 Watch 名额被占用 9 秒后恢复订阅、计划和异常退出共 2310 次已确认写入复核。Linux ARM64 Release 长稳 15 场景共 166.4 万次写入，等待与回收指标见 Koris SPEC 的 RP-14 / RP-15 / K-07C 验收记录。
+
+### Maven staging
+
+运行 ./gradlew checkSdkDependencies publishAllPublicationsToStagingRepository，在 build/staging 检查 org.privchat:koris-kotlin 的根元数据与 macosArm64、linuxArm64、linuxX64 产物。共享层仅声明 subjectKey，三个目标共用 src/openssl 下的 actual 实现，避免共享元数据直接引用平台 C 绑定。CI 编译共享元数据。默认 SNAPSHOT 仅供本地演练。指定 -PkorisReleaseVersion 时必须签名，staging 任务只写本地目录。上传前另行验证命名空间、签名、干净消费项目和实际发布版本。

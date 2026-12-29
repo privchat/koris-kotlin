@@ -56,3 +56,6 @@
 - [x] RP-14 双 SDK 精确区分提交前拒绝、一般容量错误和未知结果，丢应答不重放。
 - [x] RP-15 单 Watch 名额压力下跨租约周期恢复订阅并回读。
 - [x] K-07C 采集提案指标，容量估算器位于 Koris tools/capacity.py。
+- [x] Maven 本地 staging，根元数据、三端 KLIB、POM、源码和说明文档。隔离共享元数据与 OpenSSL C 绑定。
+- [ ] Maven Central 命名空间、候选版本签名及独立消费端验证。
+- [x] 独立 Gradle 项目仅通过本地 staging 坐标引用 KorisClient 与 SpkiPins，共享元数据和三目标编译通过，未执行发布版链接。

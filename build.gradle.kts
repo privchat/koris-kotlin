@@ -2,16 +2,21 @@ plugins {
     kotlin("multiplatform") version "2.5.0"
     kotlin("plugin.serialization") version "2.5.0"
     `maven-publish`
+    signing
 }
 
 group = "org.privchat"
-version = "0.1.0-SNAPSHOT"
+version = providers.gradleProperty("korisReleaseVersion").getOrElse("0.1.0-SNAPSHOT")
 repositories { mavenCentral() }
 
 kotlin {
     macosArm64()
     linuxX64()
     linuxArm64()
+    // C bindings exist only in platform klibs, not nativeMain metadata.
+    targets.withType<org.jetbrains.kotlin.gradle.plugin.mpp.KotlinNativeTarget>().configureEach {
+        compilations.getByName("main").defaultSourceSet.kotlin.srcDir("src/openssl/kotlin")
+    }
     sourceSets {
         commonMain.dependencies {
             api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
@@ -49,5 +54,59 @@ tasks.register("checkSdkDependencies") {
             }
             inspect(graph.get())
         }
+    }
+}
+
+// Keep the KMP root and platform artifact IDs assigned by the Kotlin plugin.
+val apiDocsJar = tasks.register<Jar>("apiDocsJar") {
+    archiveClassifier.set("javadoc")
+    from("README.md", "SPEC.md")
+}
+
+publishing {
+    repositories {
+        maven {
+            name = "staging"
+            url = uri(layout.buildDirectory.dir("staging"))
+        }
+    }
+    publications.withType<MavenPublication>().configureEach {
+        artifact(apiDocsJar)
+        pom {
+            name.set("Koris Kotlin")
+            description.set("Kotlin/Native client for Koris configuration and service discovery.")
+            url.set("https://github.com/privchat/koris-kotlin")
+            licenses {
+                license {
+                    name.set("Apache License, Version 2.0")
+                    url.set("https://www.apache.org/licenses/LICENSE-2.0")
+                }
+            }
+            developers {
+                developer {
+                    id.set("privchat")
+                    name.set("Koris contributors")
+                }
+            }
+            scm {
+                url.set("https://github.com/privchat/koris-kotlin")
+                connection.set("scm:git:https://github.com/privchat/koris-kotlin.git")
+                developerConnection.set("scm:git:ssh://git@github.com/privchat/koris-kotlin.git")
+            }
+        }
+    }
+}
+
+// A normal snapshot rehearsal needs no signing key. Explicit releases must be signed.
+if (providers.gradleProperty("korisReleaseVersion").isPresent) {
+    require(version.toString().matches(Regex("""[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?""")) &&
+            !version.toString().endsWith("-SNAPSHOT")) { "Expected a release version" }
+    signing {
+        val key = providers.gradleProperty("signingInMemoryKey").orNull
+        if (!key.isNullOrBlank()) {
+            useInMemoryPgpKeys(key, providers.gradleProperty("signingInMemoryKeyPassword").orNull)
+        }
+        isRequired = true
+        sign(publishing.publications)
     }
 }
