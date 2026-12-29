@@ -147,3 +147,7 @@ K-07 历史与缓存须用独立输出目录保存同名组。各组完成即检
 ### REL-05 签名验收
 
 本地候选以 0.1.0 演练。通过 Gradle 属性 signingInMemoryKey（ASCII armored PGP）和 signingInMemoryKeyPassword 注入凭据，禁止写入项目或输出到日志。执行 `./gradlew -PkorisReleaseVersion=0.1.0 checkSdkDependencies macosArm64Test publishAllPublicationsToStagingRepository`。四个 publication 分别生成文档 jar，避免并行签名重复写同一 .asc。逐件验签并在独立 Gradle 工程中只依赖发布坐标，编译共享元数据与三个 Native 目标。签名验证使用对应公钥，不代表 Central 已接受命名空间或签名。
+
+## P0-05 发布验证
+
+在配好 Gradle 签名属性及离线依赖的 macOS ARM64 上运行 `python3 tools/release-local.py`。已完成本地签名时可用 `--verify-existing`。只收集 0.1.0 根模块与三个 Native 目标下固定清单中的产物，检查 POM 坐标、签名文件格式和四种摘要。独立 Gradle 项目将 org.privchat 限制到本地 staging，编译 macOS ARM64、Linux x64 与 Linux ARM64 后生成 build/koris-kotlin-0.1.0.zip。另用受信公钥逐件验证 22 份签名。该脚本无上传入口。Linux 真机执行、Central 命名空间权限与公开解析各自验收。
