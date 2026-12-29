@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           repository: privchat/Koris
-          ref: 7edeed52108bea80c6e26ddcf42089a81f05d7f3
+          ref: 41de58a6983937319a1293b802d85d2b65e4b2d3
           path: build/koris
           persist-credentials: false
       - uses: actions/checkout@v7.0.1

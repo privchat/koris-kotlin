@@ -142,7 +142,7 @@ K-07 历史与缓存须用独立输出目录保存同名组。各组完成即检
 
 ### Maven staging
 
-运行 ./gradlew checkSdkDependencies publishAllPublicationsToStagingRepository，在 build/staging 检查 org.privchat:koris-kotlin 的根元数据与 macosArm64、linuxArm64、linuxX64 产物。共享层仅声明 subjectKey，三个目标共用 src/openssl 下的 actual 实现，避免共享元数据直接引用平台 C 绑定。CI 编译共享元数据。默认 SNAPSHOT 仅供本地演练。指定 -PkorisReleaseVersion 时必须签名，staging 任务只写本地目录。上传前另行验证命名空间、签名、干净消费项目和实际发布版本。
+运行 ./gradlew checkSdkDependencies publishAllPublicationsToStagingRepository，在 build/staging 检查 org.privchat:koris-kotlin 的根元数据与 macosArm64、linuxArm64、linuxX64 产物。共享层仅声明 subjectKey，三个目标共用 src/openssl 下的 actual 实现，避免共享元数据直接引用平台 C 绑定。CI 编译共享元数据。默认版本 0.1.0 与 Koris、Rust SDK 同步。稳定版本 staging 必须签名，普通编译和测试无需签名凭据，staging 任务只写本地目录。上传前另行验证命名空间、签名、干净消费项目和实际发布版本。
 
 ### REL-05 签名验收
 

@@ -6,7 +6,7 @@ plugins {
 }
 
 group = "org.privchat"
-version = providers.gradleProperty("korisReleaseVersion").getOrElse("0.1.0-SNAPSHOT")
+version = providers.gradleProperty("korisReleaseVersion").getOrElse("0.1.0")
 repositories { mavenCentral() }
 
 kotlin {
@@ -98,8 +98,8 @@ publishing {
     }
 }
 
-// A normal snapshot rehearsal needs no signing key. Explicit releases must be signed.
-if (providers.gradleProperty("korisReleaseVersion").isPresent) {
+// All stable artifacts must be signed, including local staging.
+if (!version.toString().endsWith("-SNAPSHOT") || providers.gradleProperty("korisReleaseVersion").isPresent) {
     require(version.toString().matches(Regex("""[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9.]+)?""")) &&
             !version.toString().endsWith("-SNAPSHOT")) { "Expected a release version" }
     signing {
