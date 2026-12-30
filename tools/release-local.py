@@ -7,6 +7,7 @@ import subprocess
 import tempfile
 import xml.etree.ElementTree as ET
 import zipfile
+import runpy
 
 root = Path(__file__).resolve().parents[1]
 stage = root / "build/staging"
@@ -78,4 +79,5 @@ bundle = root / "build" / f"{name}-{version}.zip"
 with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as archive:
     for path in files:
         archive.write(path, path.relative_to(stage))
+runpy.run_path(str(Path(__file__).with_name("central_quota.py")))["check"]([bundle], required=False)
 print(bundle, hashlib.sha256(bundle.read_bytes()).hexdigest())
