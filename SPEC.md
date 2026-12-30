@@ -142,7 +142,7 @@ K-07 历史与缓存须用独立输出目录保存同名组。各组完成即检
 
 ### Maven staging
 
-运行 ./gradlew checkSdkDependencies publishAllPublicationsToStagingRepository，在 build/staging 检查 org.privchat:koris-kotlin 的根元数据与 macosArm64、linuxArm64、linuxX64 产物。共享层仅声明 subjectKey，三个目标共用 src/openssl 下的 actual 实现，避免共享元数据直接引用平台 C 绑定。CI 编译共享元数据。默认版本 0.1.0 与 Koris、Rust SDK 同步。稳定版本 staging 必须签名，普通编译和测试无需签名凭据，staging 任务只写本地目录。上传前另行验证命名空间、签名、干净消费项目和实际发布版本。
+运行 ./gradlew checkSdkDependencies publishAllPublicationsToStagingRepository，在 build/staging 检查 com.netonstream:koris-kotlin 的根元数据与 macosArm64、linuxArm64、linuxX64 产物。共享层仅声明 subjectKey，三个目标共用 src/openssl 下的 actual 实现，避免共享元数据直接引用平台 C 绑定。CI 编译共享元数据。默认版本 0.1.0 与 Koris、Rust SDK 同步。稳定版本 staging 必须签名，普通编译和测试无需签名凭据，staging 任务只写本地目录。上传前另行验证命名空间、签名、干净消费项目和实际发布版本。
 
 ### REL-05 签名验收
 
@@ -150,4 +150,4 @@ K-07 历史与缓存须用独立输出目录保存同名组。各组完成即检
 
 ## P0-05 发布验证
 
-在配好 Gradle 签名属性及离线依赖的 macOS ARM64 上运行 `python3 tools/release-local.py`。已完成本地签名时可用 `--verify-existing`。只收集 0.1.0 根模块与三个 Native 目标下固定清单中的产物，检查 POM 坐标、签名文件格式和四种摘要。独立 Gradle 项目将 org.privchat 限制到本地 staging，编译 macOS ARM64、Linux x64 与 Linux ARM64 后生成 build/koris-kotlin-0.1.0.zip。另用受信公钥逐件验证 22 份签名。该脚本无上传入口。Linux 真机执行、Central 命名空间权限与公开解析各自验收。
+在配好 Gradle 签名属性及离线依赖的 macOS ARM64 上运行 `python3 tools/release-local.py`。已完成本地签名时可用 `--verify-existing`。只收集 0.1.0 根模块与三个 Native 目标下固定清单中的产物，包含 macosarm64 的 metadata JAR，检查 POM 和 Gradle 模块坐标、签名文件格式和四种摘要。独立 Gradle 项目只将 com.netonstream 下的四个 koris-kotlin 模块限制到本地 staging，同组其他依赖仍从 Maven Central 解析，编译 macOS ARM64、Linux x64 与 Linux ARM64 后生成 build/koris-kotlin-0.1.0.zip。另用受信公钥逐件验证 22 份签名。该脚本无上传入口。Linux 真机执行、Central 命名空间权限与公开解析各自验收。

@@ -23,9 +23,11 @@ if not args.verify_existing:
 files = []
 for suffix in ["", "-linuxx64", "-linuxarm64", "-macosarm64"]:
     artifact = name + suffix
-    base = stage / "org/privchat" / artifact / version
+    base = stage / "com/netonstream" / artifact / version
     extensions = [".pom", ".module", "-sources.jar", "-javadoc.jar"]
     extensions += [".klib"] if suffix else [".jar", "-kotlin-tooling-metadata.json"]
+    if suffix == "-macosarm64":
+        extensions.append("-metadata.jar")
     for ext in extensions:
         path = base / (artifact + "-" + version + ext)
         data = path.read_bytes()
@@ -35,7 +37,12 @@ for suffix in ["", "-linuxx64", "-linuxarm64", "-macosarm64"]:
         if ext == ".pom":
             pom = ET.fromstring(data)
             if [pom.findtext("{*}" + key) for key in ("groupId", "artifactId", "version")] != [
-                    "org.privchat", artifact, version]:
+                    "com.netonstream", artifact, version]:
+                raise ValueError(path)
+        if ext == ".module":
+            component = json.loads(data)["component"]
+            if (component["group"], component["module"], component["version"]) != (
+                    "com.netonstream", name, version):
                 raise ValueError(path)
         files.extend([path, signature])
         for algo in ("sha256", "sha512", "sha1", "md5"):
@@ -51,7 +58,7 @@ plugins { kotlin("multiplatform") version "2.5.0" }
 repositories {
     exclusiveContent {
         forRepository { maven { url = uri(%s) } }
-        filter { includeGroup("org.privchat") }
+        filter { includeModuleByRegex("com[.]netonstream", "koris-kotlin(-linuxarm64|-linuxx64|-macosarm64)?") }
     }
     mavenCentral()
 }
@@ -59,7 +66,7 @@ kotlin {
     macosArm64()
     linuxX64()
     linuxArm64()
-    sourceSets.commonMain.dependencies { implementation("org.privchat:koris-kotlin:%s") }
+    sourceSets.commonMain.dependencies { implementation("com.netonstream:koris-kotlin:%s") }
 }
 """ % (json.dumps(str(stage)), version))
     src = project / "src/commonMain/kotlin"

@@ -5,7 +5,7 @@ plugins {
     signing
 }
 
-group = "org.privchat"
+group = "com.netonstream"
 version = providers.gradleProperty("korisReleaseVersion").getOrElse("0.1.0")
 repositories { mavenCentral() }
 

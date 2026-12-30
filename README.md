@@ -2,7 +2,7 @@
 
 A standalone Kotlin/Native client for Koris. Supports macOS ARM64 and Linux x64/ARM64. The SDK owns its msgtrans session and exposes coroutine-based operations without a Neton Framework dependency.
 
-For local development, add `includeBuild("../koris-kotlin")` to the consuming project's settings and `implementation("org.privchat:koris-kotlin:0.1.0")` to its Native dependencies. This coordinate is local and unpublished.
+For local development, add `includeBuild("../koris-kotlin")` to the consuming project's settings and `implementation("com.netonstream:koris-kotlin:0.1.0")` to its Native dependencies. This coordinate is local and unpublished.
 
 ```kotlin
 import koris.withKoris
